@@ -1167,6 +1167,7 @@
     "ssid": "SSID",
     "privateMac": "私有 MAC",
     "privateMacYes": "是",
+    "previousMac": "先前 MAC",
     "port": "端口",
     "wgPeerCaption": "WireGuard 对端 · wg0",
     "reason": {
@@ -1356,7 +1357,9 @@
         "description": "{{mac}} 连接到 {{router}}",
         "descriptionWhere": "{{mac}} · {{ip}} 连接到 {{where}}",
         "descriptionNamed": "{{name}} ({{mac}}) · {{ip}} 连接到 {{where}}",
-        "descriptionNamedNoIp": "{{name}} ({{mac}}) 连接到 {{where}}"
+        "descriptionNamedNoIp": "{{name}} ({{mac}}) 连接到 {{where}}",
+        "descriptionRotated": "可能是更换了 MAC 的 {{previousName}}：{{mac}} · {{ip}} 连接到 {{where}}",
+        "descriptionRotatedNoIp": "可能是更换了 MAC 的 {{previousName}}：{{mac}} 连接到 {{where}}"
       },
       "new-client": {
         "title": "新客户端：{{name}}",

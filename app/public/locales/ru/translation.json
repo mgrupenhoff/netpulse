@@ -66,6 +66,7 @@
     "ssid": "SSID",
     "privateMac": "Частный MAC",
     "privateMacYes": "Да",
+    "previousMac": "Прежний MAC",
     "port": "Порт",
     "wgPeerCaption": "Пир WireGuard · wg0",
     "reason": {
@@ -257,7 +258,9 @@
         "description": "{{mac}} подключилось к {{router}}",
         "descriptionWhere": "{{mac}} · {{ip}} подключилось к {{where}}",
         "descriptionNamed": "{{name}} ({{mac}}) · {{ip}} подключилось к {{where}}",
-        "descriptionNamedNoIp": "{{name}} ({{mac}}) подключилось к {{where}}"
+        "descriptionNamedNoIp": "{{name}} ({{mac}}) подключилось к {{where}}",
+        "descriptionRotated": "Вероятно, {{previousName}} с новым MAC: {{mac}} · {{ip}} подключилось к {{where}}",
+        "descriptionRotatedNoIp": "Вероятно, {{previousName}} с новым MAC: {{mac}} подключилось к {{where}}"
       },
       "new-client": {
         "title": "Новый клиент: {{name}}",

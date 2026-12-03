@@ -62,6 +62,7 @@
     "ssid": "SSID",
     "privateMac": "MAC privada",
     "privateMacYes": "Sí",
+    "previousMac": "MAC anterior",
     "port": "Puerto",
     "wgPeerCaption": "Peer WireGuard · wg0",
     "reason": {
@@ -251,7 +252,9 @@
         "description": "{{mac}} se ha conectado a {{router}}",
         "descriptionWhere": "{{mac}} · {{ip}} se ha conectado a {{where}}",
         "descriptionNamed": "{{name}} ({{mac}}) · {{ip}} se ha conectado a {{where}}",
-        "descriptionNamedNoIp": "{{name}} ({{mac}}) se ha conectado a {{where}}"
+        "descriptionNamedNoIp": "{{name}} ({{mac}}) se ha conectado a {{where}}",
+        "descriptionRotated": "Probablemente {{previousName}} con una MAC nueva: {{mac}} · {{ip}} se ha conectado a {{where}}",
+        "descriptionRotatedNoIp": "Probablemente {{previousName}} con una MAC nueva: {{mac}} se ha conectado a {{where}}"
       },
       "new-client": {
         "title": "Cliente nuevo: {{name}}",
