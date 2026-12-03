@@ -739,7 +739,7 @@
       "errorName": "Enter a name to identify it (or leave the device anonymous).",
       "banner_one": "{{count}} connected device not identified",
       "banner_other": "{{count}} connected devices not identified",
-      "bannerAction": "Identify",
+      "action": "Identify",
       "evidence": {
         "privateMac": "Private MAC",
         "loadError": "Could not load evidence.",
