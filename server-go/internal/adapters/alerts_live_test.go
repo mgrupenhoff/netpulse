@@ -9,10 +9,12 @@ import (
 	"reflect"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/gnacho/netpulse/agent/macaddr"
 	"github.com/gnacho/netpulse/server-go/internal/alerts"
 	"github.com/gnacho/netpulse/server-go/internal/db"
+	"github.com/gnacho/netpulse/server-go/internal/deviceevents"
 )
 
 // Las 5 alertas canon pasan por el motor con config default y sobreviven
@@ -619,6 +621,9 @@ func TestUnknownDeviceDescription(t *testing.T) {
 		{"con nombre sin ip", map[string]string{"mac": mac, "where": "living", "name": "phone"}, "phone (" + mac + ") connected to living"},
 		{"cable sin sufijo", map[string]string{"mac": mac, "where": "living", "band": "cable"}, mac + " connected to living"},
 		{"banda y señal", map[string]string{"mac": mac, "where": "living", "band": "5 GHz", "signal": "-60"}, mac + " connected to living · 5 GHz · -60 dBm"},
+		{"rotación con ip", map[string]string{"mac": mac, "where": "ap-1", "ip": "192.0.2.10", "previousName": "Tablet"}, "Probably Tablet with a new MAC: " + mac + " · 192.0.2.10 connected to ap-1"},
+		{"rotación sin ip", map[string]string{"mac": mac, "where": "ap-1", "previousName": "Tablet"}, "Probably Tablet with a new MAC: " + mac + " connected to ap-1"},
+		{"nombre real prevalece sobre rotación", map[string]string{"mac": mac, "where": "ap-1", "ip": "192.0.2.10", "name": "iPad", "previousName": "Tablet"}, "iPad (" + mac + ") · 192.0.2.10 connected to ap-1"},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
@@ -894,4 +899,155 @@ func TestLiveUnknownDeviceAmendLegacyWhere(t *testing.T) {
 	if want := "phone (" + unknownTestMAC + ") connected to living · 5 GHz"; got.Description != want {
 		t.Fatalf("descripción %q, esperaba %q", got.Description, want)
 	}
+}
+
+// Una alerta de dispositivo desconocido con MAC privada busca si coincide de
+// forma inequívoca con una MAC privada anterior con nombre real y se enmienda
+// en sitio sin emitir una segunda alerta.
+func TestLiveUnknownDeviceRotation(t *testing.T) {
+	var (
+		newMAC  = macaddr.MustParse("02:00:00:00:00:21")
+		oldMAC1 = macaddr.MustParse("02:00:00:00:00:10")
+		oldMAC2 = macaddr.MustParse("02:00:00:00:00:12")
+	)
+
+	newDev := func(name string) Device {
+		n := name
+		if n == "" {
+			n = newMAC.String()
+		}
+		return Device{
+			MAC: newMAC, Name: n, RouterID: "ap-1", Online: true,
+			Band: "5 GHz", IP: "192.0.2.21", RandomMAC: true,
+		}
+	}
+
+	type oldSeed struct {
+		mac       macaddr.MAC
+		name      string
+		lastDelta int64
+	}
+	setup := func(t *testing.T, olds []oldSeed) (*Live, Device) {
+		t.Helper()
+		d := openLiveTestDB(t)
+		now := time.Now().UnixMilli()
+		firstSeen := now - 5_000
+		oldFirst := firstSeen - (24 * time.Hour).Milliseconds()
+
+		if _, err := d.Exec(
+			`INSERT INTO device_seen (mac, first_seen, last_seen, name) VALUES (?, ?, ?, '')`,
+			newMAC, firstSeen, now,
+		); err != nil {
+			t.Fatalf("sembrar nueva MAC en device_seen: %v", err)
+		}
+		if err := deviceevents.Insert(d.DB, deviceevents.Event{
+			TsMs: firstSeen, MAC: newMAC, RouterID: "ap-1", State: deviceevents.StateOnline,
+		}); err != nil {
+			t.Fatalf("sembrar evento online de nueva MAC: %v", err)
+		}
+		for _, o := range olds {
+			last := firstSeen + o.lastDelta
+			if _, err := d.Exec(
+				`INSERT INTO device_seen (mac, first_seen, last_seen, name) VALUES (?, ?, ?, ?)`,
+				o.mac, oldFirst, last, o.name,
+			); err != nil {
+				t.Fatalf("sembrar MAC anterior %s en device_seen: %v", o.mac, err)
+			}
+			if err := deviceevents.Insert(d.DB, deviceevents.Event{
+				TsMs: last, MAC: o.mac, RouterID: "ap-1", State: deviceevents.StateOffline,
+			}); err != nil {
+				t.Fatalf("sembrar evento offline de MAC anterior %s: %v", o.mac, err)
+			}
+		}
+
+		l := liveTestLive()
+		l.db = d
+		dev := newDev("")
+		dev.FirstSeenMs = firstSeen
+		return l, dev
+	}
+
+	t.Run("una candidata con nombre", func(t *testing.T) {
+		l, dev := setup(t, []oldSeed{{mac: oldMAC1, name: "Tablet", lastDelta: 2}})
+		// Mientras la MAC anterior sigue online en el AP, la alerta sale sin previousName.
+		oldOnline := Device{MAC: oldMAC1, Name: "Tablet", RouterID: "ap-1", Online: true, Band: "5 GHz", RandomMAC: true}
+		l.trackUnknownDevices([]Device{oldOnline}, nil) // siembra
+		for range l.unknownGraceNum {
+			l.trackUnknownDevices([]Device{oldOnline, dev}, nil)
+		}
+		list := l.engine.List()
+		if len(list) != 1 {
+			t.Fatalf("alertas tras gracia: %d, esperaba 1", len(list))
+		}
+		firstID := list[0].ID
+		if list[0].Vars["previousName"] != "" {
+			t.Fatalf("con la anterior aún online no debía asignar previousName: %+v", list[0].Vars)
+		}
+
+		// Al siguiente tick la anterior ya está offline: la alerta se enmienda en sitio.
+		l.trackUnknownDevices([]Device{dev}, nil)
+		list = l.engine.List()
+		if len(list) != 1 {
+			t.Fatalf("alertas tras rotación: %d, esperaba 1", len(list))
+		}
+		got := list[0]
+		if got.ID != firstID {
+			t.Fatalf("ID = %q, esperaba el mismo %q", got.ID, firstID)
+		}
+		if got.Vars["previousName"] != "Tablet" || got.Vars["previousMac"] != oldMAC1.String() {
+			t.Fatalf("vars inesperadas: %+v", got.Vars)
+		}
+		if want := "Probably Tablet with a new MAC"; !strings.HasPrefix(got.Description, want) {
+			t.Fatalf("descripción = %q, esperaba prefijo %q", got.Description, want)
+		}
+	})
+
+	t.Run("dos candidatas", func(t *testing.T) {
+		l, dev := setup(t, []oldSeed{
+			{mac: oldMAC1, name: "Tablet", lastDelta: -10_000},
+			{mac: oldMAC2, name: "Phone", lastDelta: 5_000},
+		})
+		fireUnknownAlert(t, l, dev)
+		l.trackUnknownDevices([]Device{dev}, nil)
+		if got := l.engine.List()[0].Vars["previousName"]; got != "" {
+			t.Fatalf("con dos candidatas no debía asignar previousName, obtuve %q", got)
+		}
+	})
+
+	t.Run("candidata sin nombre", func(t *testing.T) {
+		l, dev := setup(t, []oldSeed{{mac: oldMAC1, name: "", lastDelta: 2}})
+		fireUnknownAlert(t, l, dev)
+		l.trackUnknownDevices([]Device{dev}, nil)
+		if got := l.engine.List()[0].Vars["previousName"]; got != "" {
+			t.Fatalf("candidata sin nombre no debía asignar previousName, obtuve %q", got)
+		}
+	})
+
+	t.Run("nombre generado", func(t *testing.T) {
+		l, dev := setup(t, []oldSeed{{mac: oldMAC1, name: "android-1a2b3c", lastDelta: 2}})
+		fireUnknownAlert(t, l, dev)
+		l.trackUnknownDevices([]Device{dev}, nil)
+		if got := l.engine.List()[0].Vars["previousName"]; got != "" {
+			t.Fatalf("nombre generado no debía asignar previousName, obtuve %q", got)
+		}
+	})
+
+	t.Run("nombre real gana", func(t *testing.T) {
+		l, dev := setup(t, []oldSeed{{mac: oldMAC1, name: "Tablet", lastDelta: 2}})
+		fireUnknownAlert(t, l, dev)
+		l.trackUnknownDevices([]Device{dev}, nil)
+		if got := l.engine.List()[0].Vars["previousName"]; got != "Tablet" {
+			t.Fatalf("esperaba previousName=Tablet antes del nombre real, obtuve %q", got)
+		}
+
+		// Llega un nombre DHCP real: encabeza la descripción en lugar de «Probably …».
+		l.trackUnknownDevices([]Device{newDev("iPad")}, nil)
+		got := l.engine.List()[0]
+		if got.Vars["name"] != "iPad" {
+			t.Fatalf("name = %q, esperaba iPad", got.Vars["name"])
+		}
+		if want := "iPad (" + newMAC.String() + ")"; !strings.HasPrefix(got.Description, want) {
+			t.Fatalf("descripción = %q, esperaba que empezara por %q", got.Description, want)
+		}
+	})
 }

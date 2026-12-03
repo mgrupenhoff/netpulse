@@ -62,6 +62,7 @@
     "ssid": "SSID",
     "privateMac": "MAC privada",
     "privateMacYes": "Sí",
+    "previousMac": "MAC anterior",
     "port": "Puerto",
     "wgPeerCaption": "Peer WireGuard · wg0",
     "reason": {
@@ -251,7 +252,9 @@
         "description": "{{mac}} se ha conectado a {{router}}",
         "descriptionWhere": "{{mac}} · {{ip}} se ha conectado a {{where}}",
         "descriptionNamed": "{{name}} ({{mac}}) · {{ip}} se ha conectado a {{where}}",
-        "descriptionNamedNoIp": "{{name}} ({{mac}}) se ha conectado a {{where}}"
+        "descriptionNamedNoIp": "{{name}} ({{mac}}) se ha conectado a {{where}}",
+        "descriptionRotated": "Probablemente {{previousName}} con una MAC nueva: {{mac}} · {{ip}} se ha conectado a {{where}}",
+        "descriptionRotatedNoIp": "Probablemente {{previousName}} con una MAC nueva: {{mac}} se ha conectado a {{where}}"
       },
       "new-client": {
         "title": "Cliente nuevo: {{name}}",
@@ -736,7 +739,37 @@
       "errorName": "Pon un nombre para identificarlo (o deja el dispositivo como anónimo).",
       "banner_one": "{{count}} dispositivo conectado sin identificar",
       "banner_other": "{{count}} dispositivos conectados sin identificar",
-      "bannerAction": "Identificar"
+      "bannerAction": "Identificar",
+      "evidence": {
+        "privateMac": "MAC privada",
+        "loadError": "No se pudo cargar la evidencia.",
+        "earlierTitle": "Posible MAC anterior",
+        "earlierProbably": "Probablemente el mismo dispositivo que {{mac}}, visto desde {{date}}",
+        "earlierProbablyNamed": "Probablemente {{name}} ({{mac}}), visto desde {{date}}",
+        "earlierPossibly": "Posiblemente el mismo dispositivo que",
+        "earlierSeenSince": "visto desde {{date}}",
+        "earlierLinked": "Enlazado con {{mac}}",
+        "earlierAmbiguous_one": "Al menos {{count}} MAC privada se fue a esa hora; no se puede distinguir cuál",
+        "earlierAmbiguous_other": "Al menos {{count}} MAC privadas se fueron a esa hora; no se puede distinguir cuál",
+        "presenceTitle": "Presencia (7 días)",
+        "presenceWired": "No hay historial de presencia para dispositivos cableados.",
+        "presenceInsufficient": "Todavía no hay suficiente historial de presencia.",
+        "portable": "Portátil ({{count}} APs)",
+        "stationary": "Fijo",
+        "leavesPremises": "Sale del recinto",
+        "staysOnPremises": "Permanece en el recinto",
+        "awayTitle": "Ausencias",
+        "awaySince": "desde {{time}}",
+        "awaySinceDate": "{{date}}, desde {{time}}",
+        "awayShowMore": "Mostrar {{count}} más",
+        "awayShowLess": "Mostrar menos",
+        "overlapTitle": "Ausente a las mismas horas que",
+        "overlapCount": "{{matched}}/{{counted}} ausencias",
+        "overlapNone": "Ningún dispositivo con nombre coincide en estas ausencias.",
+        "overlapCrowded": "Demasiados dispositivos se van a la vez para poder comparar.",
+        "overlapInsufficient": "Todavía no hay suficientes ausencias para comparar.",
+        "overlapSkipped": "No se pudo comparar: demasiada actividad."
+      }
     },
     "pin": {
       "pin": "Fijar filtros",

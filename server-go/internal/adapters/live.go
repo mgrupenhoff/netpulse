@@ -28,6 +28,7 @@ import (
 	"github.com/gnacho/netpulse/server-go/internal/config"
 	"github.com/gnacho/netpulse/server-go/internal/db"
 	"github.com/gnacho/netpulse/server-go/internal/deviceevents"
+	"github.com/gnacho/netpulse/server-go/internal/identify"
 	"github.com/gnacho/netpulse/server-go/internal/logonce"
 	"github.com/gnacho/netpulse/server-go/internal/oui"
 	"github.com/gnacho/netpulse/server-go/internal/portseries"
@@ -457,6 +458,9 @@ type Live struct {
 	unknownGrace    map[macaddr.MAC]int
 	unknownAlerted  map[macaddr.MAC]bool
 	unknownGraceNum int // ticks antes de declarar desconocido (default 3, #234)
+	// rotationWatch: MAC privada recién alertada → primer avistamiento (unix ms)
+	// mientras buscamos si sustituye a una MAC nombrada dentro de RotationWatch.
+	rotationWatch map[macaddr.MAC]int64
 	// unverifiedSince: primera vez (unix ms) que una MAC sin ninguna prueba
 	// de host se ve en una tabla de reenvío. unverifiedNoted: MACs que ya
 	// dejaron su nota informativa (#1873, persistida en kv). unverifiedAfterMs
@@ -645,6 +649,7 @@ func NewLive(cfg *config.Config, d *db.DB, initial []RouterConfig, pool *SSHPool
 		unknownGrace:         map[macaddr.MAC]int{},
 		unknownAlerted:       map[macaddr.MAC]bool{},
 		unknownGraceNum:      3, // default de #234; el engine/demo puede afinarlo
+		rotationWatch:        map[macaddr.MAC]int64{},
 		unverifiedSince:      map[macaddr.MAC]int64{},
 		unverifiedNoted:      map[macaddr.MAC]bool{},
 		wifiNoIPSince:        map[macaddr.MAC]int64{},
@@ -952,6 +957,7 @@ func (l *Live) SetRouters(list []RouterConfig) {
 	// ningún router (config vacía tras un reset).
 	if len(l.routers) == 0 {
 		l.unknownGrace = map[macaddr.MAC]int{}
+		l.rotationWatch = map[macaddr.MAC]int64{}
 	}
 	for id := range l.backhaulCache {
 		if !ids[id] {
@@ -2822,6 +2828,7 @@ func (l *Live) trackUnknownDevices(devices []Device, dists []DistributionNode) {
 	}
 	l.onlineMacs = nowOnline
 	l.seenOnlineMacs = true
+	l.checkUnknownDeviceRotations(nowOnline)
 }
 
 // unverifiedMacNoteAfter es cuánto tiene que persistir una MAC sin ninguna
@@ -3082,6 +3089,16 @@ func (l *Live) emitUnknownDevice(d Device, devices []Device, dists []Distributio
 		Vars:        vars,
 		Time:        "just now", RouterID: d.RouterID,
 	})
+	if d.RandomMAC {
+		if l.rotationWatch == nil {
+			l.rotationWatch = map[macaddr.MAC]int64{}
+		}
+		firstSeen := d.FirstSeenMs
+		if firstSeen <= 0 {
+			firstSeen = time.Now().UnixMilli()
+		}
+		l.rotationWatch[d.MAC] = firstSeen
+	}
 }
 
 // unknownDeviceFacts: los datos de d que la alerta de desconocido lleva en
@@ -3108,8 +3125,8 @@ func unknownDeviceFacts(d Device) map[string]string {
 }
 
 // unknownDeviceDescription construye el texto de la alerta a partir de sus
-// vars (mac y where, más name, ip, band y signal si los hay). ssid y randomMac
-// no entran: solo se muestran en el panel.
+// vars (mac y where, más name, previousName, ip, band y signal si los hay).
+// ssid y randomMac no entran: solo se muestran en el panel.
 func unknownDeviceDescription(vars map[string]string) string {
 	who := vars["mac"]
 	if name := vars["name"]; name != "" {
@@ -3124,6 +3141,9 @@ func unknownDeviceDescription(vars map[string]string) string {
 	}
 	if signal := vars["signal"]; signal != "" {
 		desc += " · " + signal + " dBm"
+	}
+	if vars["name"] == "" && vars["previousName"] != "" {
+		desc = fmt.Sprintf("Probably %s with a new MAC: %s", vars["previousName"], desc)
 	}
 	return desc
 }
@@ -3164,6 +3184,93 @@ func (l *Live) amendUnknownDevice(d Device, name string) {
 			}
 			return unknownDeviceDescription(vars)
 		})
+	delete(l.rotationWatch, d.MAC)
+}
+
+// checkUnknownDeviceRotations revisa las MACs privadas con alerta abierta y sin
+// nombre en rotationWatch: si identify.LoadEarlier encuentra una única
+// candidata no enlazada con nombre real, enmienda la alerta en sitio.
+// Debe llamarse con l.mu tomado.
+func (l *Live) checkUnknownDeviceRotations(nowOnline map[macaddr.MAC]bool) {
+	if len(l.rotationWatch) == 0 || l.db == nil || l.engine == nil {
+		return
+	}
+
+	openUnnamed := map[macaddr.MAC]bool{}
+	for _, ev := range l.engine.List() {
+		if ev.Type == alerts.HintUnknownDevice && ev.ResolvedTs == 0 && ev.Vars["name"] == "" {
+			if mac, err := macaddr.Parse(ev.Vars["mac"]); err == nil {
+				openUnnamed[mac] = true
+			}
+		}
+	}
+
+	nowMs := time.Now().UnixMilli()
+	maxAgeMs := identify.RotationWatch.Milliseconds()
+	pending := make([]macaddr.MAC, 0, len(l.rotationWatch))
+	for mac, firstSeen := range l.rotationWatch {
+		if !openUnnamed[mac] || nowMs-firstSeen > maxAgeMs {
+			delete(l.rotationWatch, mac)
+			continue
+		}
+		pending = append(pending, mac)
+	}
+	if len(pending) == 0 {
+		return
+	}
+
+	ctx, cancel := context.WithTimeout(context.Background(), 200*time.Millisecond)
+	defer cancel()
+
+	links, err := identify.LoadLinks(ctx, l.db.DB)
+	if err != nil {
+		return
+	}
+	online := func(mac macaddr.MAC) bool { return nowOnline[mac] }
+
+	for _, mac := range pending {
+		earlier, err := identify.LoadEarlier(ctx, l.db.DB, mac, links, online)
+		if err != nil || earlier.Status != identify.StatusOK {
+			continue
+		}
+		var unlinked []identify.EarlierCandidate
+		for _, c := range earlier.Candidates {
+			if !c.Linked {
+				unlinked = append(unlinked, c)
+			}
+		}
+		if len(unlinked) != 1 {
+			continue
+		}
+		prev := unlinked[0]
+		// Solo un nombre real: uno generado (android-1a2b3c) no dice de quién es.
+		prevName, _, ok := identify.LoadStoredName(ctx, l.db.DB, prev.MAC)
+		if !ok || isGeneratedDeviceName(prevName) {
+			continue
+		}
+		l.amendUnknownDeviceRotation(mac, prev.MAC, prevName)
+		delete(l.rotationWatch, mac)
+	}
+}
+
+// amendUnknownDeviceRotation añade previousMac y previousName a la alerta
+// abierta de mac sin emitir una segunda alerta ni notificación.
+func (l *Live) amendUnknownDeviceRotation(mac, prevMAC macaddr.MAC, prevName string) {
+	macStr := mac.String()
+	prevStr := prevMAC.String()
+	l.engine.AmendWhere(
+		func(ev AlertEvent) bool {
+			return ev.Type == alerts.HintUnknownDevice && ev.Vars["mac"] == macStr
+		},
+		func(vars map[string]string) string {
+			vars["previousMac"] = prevStr
+			vars["previousName"] = prevName
+			if vars["where"] == "" && vars["router"] != "" {
+				vars["where"] = vars["router"]
+			}
+			return unknownDeviceDescription(vars)
+		},
+	)
 }
 
 // retainedName devuelve el nombre que device_seen guarda para mac si sirve
@@ -3192,6 +3299,7 @@ func (l *Live) DismissUnknownDevice(mac macaddr.MAC) {
 	l.unknownAlerted[mac] = true
 	l.persistUnknownAlerted(mac)
 	delete(l.unknownGrace, mac)
+	delete(l.rotationWatch, mac)
 }
 
 // AmendUnknownDeviceName implementa Snapshotter: enmienda la alerta abierta

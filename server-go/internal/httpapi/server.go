@@ -169,11 +169,11 @@ type server struct {
 	pushTestAt map[int64]time.Time
 	// pushNotif: notificador Web Push para el boton de prueba (nil en demo).
 	pushNotif PushTester
-	pool    SSHRunner
-	rearmer *rearmer.Rearmer
-	lastOv  func() *adapters.Overview
-	pollNow func()
-	started time.Time
+	pool      SSHRunner
+	rearmer   *rearmer.Rearmer
+	lastOv    func() *adapters.Overview
+	pollNow   func()
+	started   time.Time
 
 	// MQTT publisher (#838): lo usa también el endpoint de integraciones
 	// (#968) para el toggle enabled sin tocar el resto de la config.
@@ -453,6 +453,7 @@ func NewHandler(d Deps) http.Handler {
 	// roaming de la flota (lectura: mismo nivel que /api/devices/{mac}/traffic);
 	// la retención configurable de los eventos crudos es admin.
 	mux.HandleFunc("GET /api/devices/{mac}/presence", s.handleDevicePresence)
+	mux.HandleFunc("GET /api/devices/{mac}/identify", s.handleDeviceIdentify)
 	mux.HandleFunc("GET /api/presence/roaming", s.handlePresenceRoaming)
 	mux.Handle("GET /api/settings/presence", auth.RequireAdmin(http.HandlerFunc(s.handlePresenceSettingsGet)))
 	mux.Handle("PUT /api/settings/presence", auth.RequireAdmin(http.HandlerFunc(s.handlePresenceSettingsPut)))

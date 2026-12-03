@@ -222,6 +222,9 @@ function ContextPanel({
   if (v.ssid) locate.push({ label: t('alerts.ssid'), value: v.ssid })
   if (v.signal) locate.push({ label: t('devices.colSignal'), value: `${v.signal} dBm` })
   if (v.randomMac === 'true') locate.push({ label: t('alerts.privateMac'), value: t('alerts.privateMacYes') })
+  if (v.previousName && v.previousMac) {
+    locate.push({ label: t('alerts.previousMac'), value: `${v.previousName} (${v.previousMac})` })
+  }
   return (
     <div className="space-y-3 rounded-xl border border-border bg-elevated/60 p-4">
       {c?.spark && <ThresholdSpark spark={c.spark} animateIn={animateIn} />}

@@ -633,7 +633,37 @@
       "errorName": "请输入一个名称来识别它（或保持设备匿名）。",
       "banner_one": "{{count}} 台已连接设备未识别",
       "banner_other": "{{count}} 台已连接设备未识别",
-      "bannerAction": "识别"
+      "bannerAction": "识别",
+      "evidence": {
+        "privateMac": "私有 MAC",
+        "loadError": "无法加载证据。",
+        "earlierTitle": "可能的先前 MAC",
+        "earlierProbably": "可能与 {{mac}} 是同一台设备，自 {{date}} 起出现",
+        "earlierProbablyNamed": "可能是 {{name}}（{{mac}}），自 {{date}} 起出现",
+        "earlierPossibly": "可能与以下设备相同",
+        "earlierSeenSince": "自 {{date}} 起出现",
+        "earlierLinked": "已关联到 {{mac}}",
+        "earlierAmbiguous_one": "当时附近至少有 {{count}} 个私有 MAC 离线，无法分辨是哪一个",
+        "earlierAmbiguous_other": "当时附近至少有 {{count}} 个私有 MAC 离线，无法分辨是哪一个",
+        "presenceTitle": "在线记录（7 天）",
+        "presenceWired": "有线设备没有在线历史记录。",
+        "presenceInsufficient": "暂无足够的在线历史记录。",
+        "portable": "移动设备（{{count}} 个 AP）",
+        "stationary": "固定设备",
+        "leavesPremises": "会离开场所",
+        "staysOnPremises": "始终留在场所内",
+        "awayTitle": "离开时段",
+        "awaySince": "自 {{time}} 起",
+        "awaySinceDate": "{{date}}，自 {{time}} 起",
+        "awayShowMore": "再显示 {{count}} 条",
+        "awayShowLess": "收起",
+        "overlapTitle": "与以下设备同时离开",
+        "overlapCount": "{{matched}}/{{counted}} 次离开",
+        "overlapNone": "没有已命名设备与这些离开时段重合。",
+        "overlapCrowded": "同时离开的设备过多，无法对比。",
+        "overlapInsufficient": "离开记录不足，暂无法对比。",
+        "overlapSkipped": "活动过多，未能完成对比。"
+      }
     },
     "pin": {
       "pin": "固定筛选",
@@ -1167,6 +1197,7 @@
     "ssid": "SSID",
     "privateMac": "私有 MAC",
     "privateMacYes": "是",
+    "previousMac": "先前 MAC",
     "port": "端口",
     "wgPeerCaption": "WireGuard 对端 · wg0",
     "reason": {
@@ -1356,7 +1387,9 @@
         "description": "{{mac}} 连接到 {{router}}",
         "descriptionWhere": "{{mac}} · {{ip}} 连接到 {{where}}",
         "descriptionNamed": "{{name}} ({{mac}}) · {{ip}} 连接到 {{where}}",
-        "descriptionNamedNoIp": "{{name}} ({{mac}}) 连接到 {{where}}"
+        "descriptionNamedNoIp": "{{name}} ({{mac}}) 连接到 {{where}}",
+        "descriptionRotated": "可能是更换了 MAC 的 {{previousName}}：{{mac}} · {{ip}} 连接到 {{where}}",
+        "descriptionRotatedNoIp": "可能是更换了 MAC 的 {{previousName}}：{{mac}} 连接到 {{where}}"
       },
       "new-client": {
         "title": "新客户端：{{name}}",

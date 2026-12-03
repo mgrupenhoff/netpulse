@@ -394,7 +394,6 @@ func TestDeviceOverrideNameSource(t *testing.T) {
 	}
 }
 
-
 // #2163: la preferencia global de fuentes se guarda en orden, se valida y se
 // devuelve tal cual. Lista vacía = automática.
 func TestSettingsNameOrderRoundtrip(t *testing.T) {
