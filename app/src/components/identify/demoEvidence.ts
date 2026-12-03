@@ -52,6 +52,8 @@ export function demoEvidence(mac: string, nowMs = Date.now()): IdentifyEvidence 
           lastSeenMs: handoff + 2,
           routerId: 'ap-1',
           linked: false,
+          name: 'Tablet',
+          nameSource: 'known_mac',
         },
       ],
     },

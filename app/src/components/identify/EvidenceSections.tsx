@@ -11,37 +11,29 @@ export interface EvidenceSectionsProps {
   device: ClientDevice
   icon: string
   isDemo: boolean
-  knownNameOf?: (mac: string) => string | undefined
   onSuggestName: (name: string) => void
 }
 
 // Reúne las secciones de evidencia del diálogo «Identificar dispositivo» en
 // orden fijo: tarjeta de identidad, posible MAC anterior, presencia y
 // dispositivos ausentes a las mismas horas.
-export function EvidenceSections({
-  open,
-  device,
-  icon,
-  isDemo,
-  knownNameOf,
-  onSuggestName,
-}: EvidenceSectionsProps) {
+export function EvidenceSections({ open, device, icon, isDemo, onSuggestName }: EvidenceSectionsProps) {
   const { data, loading, error } = useIdentifyEvidence(open ? device.mac : null, isDemo)
 
   useEffect(() => {
-    if (!knownNameOf) return
     const earlier = data?.earlierMac
-    if (earlier?.status !== 'ok' || earlier.candidates.length !== 1) return
-    const [only] = earlier.candidates
-    if (!only) return
-    const prevName = knownNameOf(only.mac)
-    if (prevName) onSuggestName(prevName)
-  }, [data, knownNameOf, onSuggestName])
+    if (earlier?.status !== 'ok') return
+    // Solo pre-rellenamos con una única candidata no enlazada cuyo nombre sea real.
+    const unlinked = earlier.candidates.filter((c) => !c.linked)
+    if (unlinked.length !== 1) return
+    const [only] = unlinked
+    if (only?.name && !only.nameGenerated) onSuggestName(only.name)
+  }, [data, onSuggestName])
 
   return (
     <>
       <IdentityCard device={device} icon={icon} />
-      <EarlierMacSection earlier={data?.earlierMac ?? null} knownNameOf={knownNameOf} />
+      <EarlierMacSection earlier={data?.earlierMac ?? null} />
       <PresenceSection presence={data?.presence ?? null} loading={loading} error={error} firstSeenMs={device.firstSeenMs} />
       <OverlapSection overlap={data?.overlap ?? null} loading={loading} error={error} />
     </>

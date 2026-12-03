@@ -12,7 +12,6 @@ export interface OnboardingIntakeProps {
   open: boolean
   device: ClientDevice | null
   isDemo: boolean
-  knownNameOf?: (mac: string) => string | undefined
   onClose: () => void
   /** Qué elección se hizo, para que el caller diga lo que pasó de verdad:
    *  "Leave anonymous" antes reportaba "Device identified" (borky fork). */
@@ -25,7 +24,7 @@ export interface OnboardingIntakeProps {
 // (device_overrides) y reserva DHCP opcional (mismo endpoint y plan dry-run
 // que DeviceEditSheet, #754). "Dejar como anónimo" llama a
 // /api/onboarding/dismiss: silencia sin nombrar.
-export function OnboardingIntake({ open, device, isDemo, knownNameOf, onClose, onSaved }: OnboardingIntakeProps) {
+export function OnboardingIntake({ open, device, isDemo, onClose, onSaved }: OnboardingIntakeProps) {
   const { t } = useTranslation()
   const [name, setName] = useState('')
   const [icon, setIcon] = useState('')
@@ -37,17 +36,23 @@ export function OnboardingIntake({ open, device, isDemo, knownNameOf, onClose, o
   const [planRun, setPlanRun] = useState<null | (() => Promise<void>)>(null)
   const [planBusy, setPlanBusy] = useState(false)
   const nameEditedRef = useRef(false)
+  const deviceRef = useRef(device)
+  deviceRef.current = device
+  const deviceMac = device?.mac ?? null
 
+  // Reiniciamos el formulario solo al abrir o cambiar de MAC para que los
+  // refrescos periódicos de la lista no borren lo que el usuario escribe.
   useEffect(() => {
+    const current = deviceRef.current
     nameEditedRef.current = false
-    setName(device && device.name !== device.mac ? device.name : '')
-    setIcon(device?.iconOverride ?? '')
+    setName(current && current.name !== current.mac ? current.name : '')
+    setIcon(current?.iconOverride ?? '')
     setReserve(false)
-    setIp(device?.ip ?? '')
+    setIp(current?.ip ?? '')
     setError(null)
     setPlan(null)
     setPlanRun(null)
-  }, [device])
+  }, [open, deviceMac])
 
   const handleSuggestName = useCallback((suggested: string) => {
     if (!nameEditedRef.current) setName((cur) => (cur === '' ? suggested : cur))
@@ -157,7 +162,6 @@ export function OnboardingIntake({ open, device, isDemo, knownNameOf, onClose, o
             device={device}
             icon={icon}
             isDemo={isDemo}
-            knownNameOf={knownNameOf}
             onSuggestName={handleSuggestName}
           />
 

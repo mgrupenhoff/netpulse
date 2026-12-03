@@ -1662,20 +1662,6 @@ export default function Devices() {
   const [query, setQuery] = useState(() => searchParams.get('q') ?? '')
   const [q, setQ] = useState(() => (searchParams.get('q') ?? '').trim().toLowerCase())
 
-  // Resuelve el nombre conocido de una MAC (o alias) desde la lista cargada
-  // para pre-rellenar el diálogo de identificación cuando se reconoce una rotación.
-  const knownNameOf = useCallback(
-    (mac: string) => {
-      const target = mac.toUpperCase()
-      const hit = allDevices.find(
-        (d) => d.mac.toUpperCase() === target || d.aliasMacs?.some((a) => a.toUpperCase() === target),
-      )
-      if (!hit?.name || hit.name.toUpperCase() === hit.mac.toUpperCase()) return undefined
-      return hit.name
-    },
-    [allDevices],
-  )
-
   // Deep-link de onboarding (#772): /devices?intake=<mac> abre la tarjeta de
   // alta para ese dispositivo (la alerta "desconocido" lo enlaza).
   useEffect(() => {
@@ -2352,7 +2338,6 @@ export default function Devices() {
         open={intakeId !== null}
         device={allDevices.find((d) => d.id === intakeId) ?? null}
         isDemo={isDemo}
-        knownNameOf={knownNameOf}
         onClose={() => {
           setIntakeId(null)
           // Drop ?intake= from the URL once the dialog is closed. The effect

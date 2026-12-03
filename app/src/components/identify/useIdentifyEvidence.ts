@@ -18,6 +18,9 @@ export interface EarlierCandidate {
   lastSeenMs: number
   routerId: string
   linked: boolean
+  name?: string
+  nameSource?: string
+  nameGenerated?: boolean
 }
 
 export interface EarlierMac {
@@ -76,33 +79,39 @@ export interface IdentifyEvidenceState {
   error: boolean
 }
 
+interface SettledEvidence {
+  mac: string | null
+  data: IdentifyEvidence | null
+  error: boolean
+}
+
 // Carga bajo demanda la evidencia de GET /api/devices/{mac}/identify. En demo
 // local (sin backend) devuelve la muestra sintética sin lanzar peticiones.
 export function useIdentifyEvidence(mac: string | null, isDemo: boolean): IdentifyEvidenceState {
   const demoData = useMemo(() => (mac && isDemo ? demoEvidence(mac) : null), [mac, isDemo])
-  const [state, setState] = useState<IdentifyEvidenceState>({ data: null, loading: false, error: false })
+  const [settled, setSettled] = useState<SettledEvidence>({ mac: null, data: null, error: false })
 
   useEffect(() => {
     if (!mac || isDemo) {
-      setState({ data: null, loading: false, error: false })
+      setSettled({ mac: null, data: null, error: false })
       return
     }
     let cancelled = false
-    setState({ data: null, loading: true, error: false })
+    setSettled((prev) => (prev.mac === null ? prev : { mac: null, data: null, error: false }))
     fetchJson<IdentifyEvidence>(`/api/devices/${encodeURIComponent(mac)}/identify`)
       .then((res) => {
         if (cancelled) return
         if (res.ok) {
-          setState({ data: res.data, loading: false, error: false })
+          setSettled({ mac, data: res.data, error: false })
         } else if (res.kind === 'no-api') {
           // Demo estática servida sin backend API: usar muestra local.
-          setState({ data: demoEvidence(mac), loading: false, error: false })
+          setSettled({ mac, data: demoEvidence(mac), error: false })
         } else {
-          setState({ data: null, loading: false, error: true })
+          setSettled({ mac, data: null, error: true })
         }
       })
       .catch(() => {
-        if (!cancelled) setState({ data: null, loading: false, error: true })
+        if (!cancelled) setSettled({ mac, data: null, error: true })
       })
     return () => {
       cancelled = true
@@ -111,5 +120,6 @@ export function useIdentifyEvidence(mac: string | null, isDemo: boolean): Identi
 
   if (!mac) return { data: null, loading: false, error: false }
   if (isDemo) return { data: demoData, loading: false, error: false }
-  return state
+  if (settled.mac !== mac) return { data: null, loading: true, error: false }
+  return { data: settled.data, loading: false, error: settled.error }
 }

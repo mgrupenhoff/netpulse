@@ -11,19 +11,12 @@ export interface PresenceSectionProps {
   firstSeenMs?: number
 }
 
-const DAY_MS = 86_400_000
 const STRIP_DAYS = 7
 const INITIAL_AWAY = 4
 const STATIONARY_MS = 24 * 3_600_000
 
 // Paleta de tokens de diseño para distinguir APs en la tira de presencia.
 const ROUTER_COLORS = ['bg-accent/80', 'bg-tunnel/80', 'bg-ok/80', 'bg-info/80', 'bg-warn/80']
-
-function startOfDayMs(ms: number): number {
-  const d = new Date(ms)
-  d.setHours(0, 0, 0, 0)
-  return d.getTime()
-}
 
 function sameLocalDay(a: number, b: number): boolean {
   const da = new Date(a)
@@ -53,11 +46,28 @@ export function PresenceSection({ presence, loading, error, firstSeenMs }: Prese
   }
 
   const now = Date.now()
-  const dayStarts = Array.from({ length: STRIP_DAYS }, (_, i) => startOfDayMs(now) - (STRIP_DAYS - 1 - i) * DAY_MS)
-  const rangeStart = dayStarts[0] ?? startOfDayMs(now) - (STRIP_DAYS - 1) * DAY_MS
+  const today = new Date(now)
+  const y = today.getFullYear()
+  const m = today.getMonth()
+  const d = today.getDate()
+  // Avanzamos por calendario local para que los cambios de horario (DST) no
+  // desplacen las medianoches ni los porcentajes de cada fila.
+  const days = Array.from({ length: STRIP_DAYS }, (_, idx) => {
+    const offset = STRIP_DAYS - 1 - idx
+    return {
+      start: new Date(y, m, d - offset).getTime(),
+      end: new Date(y, m, d - offset + 1).getTime(),
+    }
+  })
+  const rangeStart = days[0]?.start ?? new Date(y, m, d - (STRIP_DAYS - 1)).getTime()
 
-  const dayFmt = new Intl.DateTimeFormat(lang, { month: 'short', day: 'numeric' })
-  const timeFmt = new Intl.DateTimeFormat(lang, { hour: '2-digit', minute: '2-digit', hour12: false })
+  const { dayFmt, timeFmt } = useMemo(
+    () => ({
+      dayFmt: new Intl.DateTimeFormat(lang, { month: 'short', day: 'numeric' }),
+      timeFmt: new Intl.DateTimeFormat(lang, { hour: '2-digit', minute: '2-digit', hour12: false }),
+    }),
+    [lang],
+  )
 
   const formatStretch = (s: AwayStretch): string => {
     const startTime = timeFmt.format(s.startMs)
@@ -107,7 +117,7 @@ export function PresenceSection({ presence, loading, error, firstSeenMs }: Prese
 
       {loading && <p className="text-caption text-text-muted">{t('common.loading')}</p>}
 
-      {!loading && (error || !presence) && (
+      {!loading && error && (
         <p className="text-caption text-text-muted">{t('devices.onboarding.evidence.loadError')}</p>
       )}
 
@@ -125,15 +135,15 @@ export function PresenceSection({ presence, loading, error, firstSeenMs }: Prese
 
           {spans.length > 0 && (
             <div className="space-y-1">
-              {dayStarts.map((dayStart) => {
-                const dayEnd = dayStart + DAY_MS
+              {days.map((day) => {
+                const dayLen = day.end - day.start
                 const daySpans = spans
-                  .map((iv) => ({ ...iv, s: Math.max(iv.s, dayStart), e: Math.min(iv.e, dayEnd) }))
+                  .map((iv) => ({ ...iv, s: Math.max(iv.s, day.start), e: Math.min(iv.e, day.end) }))
                   .filter((iv) => iv.e > iv.s)
                 return (
-                  <div key={dayStart} className="flex items-center gap-2">
+                  <div key={day.start} className="flex items-center gap-2">
                     <span className="w-12 shrink-0 text-caption tabular-nums text-text-muted">
-                      {dayFmt.format(dayStart)}
+                      {dayFmt.format(day.start)}
                     </span>
                     <div className="relative h-2.5 flex-1 overflow-hidden rounded-full bg-surface">
                       {daySpans.map((iv, i) => (
@@ -141,8 +151,8 @@ export function PresenceSection({ presence, loading, error, firstSeenMs }: Prese
                           key={i}
                           className={cn('absolute top-0 h-full', colorOf(iv.routerId))}
                           style={{
-                            left: `${((iv.s - dayStart) / DAY_MS) * 100}%`,
-                            width: `${((iv.e - iv.s) / DAY_MS) * 100}%`,
+                            left: `${((iv.s - day.start) / dayLen) * 100}%`,
+                            width: `${((iv.e - iv.s) / dayLen) * 100}%`,
                           }}
                           title={`${timeFmt.format(iv.s)}–${timeFmt.format(iv.e)}${iv.routerId ? ` · ${routerNames.get(iv.routerId) ?? iv.routerId}` : ''}`}
                         />

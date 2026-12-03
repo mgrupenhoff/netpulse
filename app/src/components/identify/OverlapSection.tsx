@@ -18,7 +18,7 @@ export function OverlapSection({ overlap, loading, error }: OverlapSectionProps)
 
       {loading && <p className="text-caption text-text-muted">{t('common.loading')}</p>}
 
-      {!loading && (error || !overlap) && (
+      {!loading && error && (
         <p className="text-caption text-text-muted">{t('devices.onboarding.evidence.loadError')}</p>
       )}
 
