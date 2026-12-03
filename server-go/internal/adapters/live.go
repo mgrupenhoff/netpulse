@@ -3180,6 +3180,19 @@ func (l *Live) DismissUnknownDevice(mac string) {
 	delete(l.unknownGrace, mac)
 }
 
+// AmendUnknownDeviceName implementa Snapshotter: enmienda la alerta abierta
+// de mac con name sin esperar a que el cliente reconecte (solo con lo que
+// se sabe de él: la MAC; los demás datos de la alerta se conservan).
+func (l *Live) AmendUnknownDeviceName(mac, name string) {
+	mac = macaddr.Normalize(mac)
+	if mac == "" {
+		return
+	}
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	l.amendUnknownDevice(Device{MAC: mac}, name)
+}
+
 // deviceLocation: where a client is plugged in, as the two strings the alert
 // interpolates. `where` is the box it hangs off — the AP, switch or
 // hypervisor named by AttachTo, which may be a distribution node or another
