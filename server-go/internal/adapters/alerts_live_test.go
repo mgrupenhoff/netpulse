@@ -6,6 +6,7 @@ package adapters
 import (
 	"fmt"
 	"maps"
+	"reflect"
 	"strings"
 	"testing"
 
@@ -729,6 +730,46 @@ func TestLiveDismissUnknownDevice(t *testing.T) {
 	}
 	// MAC vacía/inválida: no-op sin pánico.
 	l.DismissUnknownDevice(macaddr.MAC{})
+}
+
+// Nombrar desde la alerta ("Identificar dispositivo" escribe known_macs) a un
+// cliente que ya se fue: trackUnknownDevices solo ve clientes online, así que
+// la alerta abierta se enmienda directamente, sin esperar a que reconecte.
+func TestLiveAmendUnknownDeviceNameWhileOffline(t *testing.T) {
+	t.Run("cliente offline: la alerta recibe el nombre", func(t *testing.T) {
+		l := liveTestLive()
+		ev := fireUnknownAlert(t, l, testClient("", "192.0.2.10"))
+		l.trackUnknownDevices(nil, nil) // el cliente se va
+
+		l.AmendUnknownDeviceName(macaddr.MustParse(unknownTestMAC), "Tablet")
+
+		list := l.engine.List()
+		if len(list) != 1 {
+			t.Fatalf("alertas: %d, esperaba 1", len(list))
+		}
+		got := list[0]
+		if got.ID != ev.ID {
+			t.Errorf("ID = %q, esperaba el mismo %q", got.ID, ev.ID)
+		}
+		if got.Vars["name"] != "Tablet" {
+			t.Errorf("vars[name] = %q, esperaba Tablet", got.Vars["name"])
+		}
+		if want := "Tablet (" + unknownTestMAC + ")"; !strings.HasPrefix(got.Description, want) {
+			t.Errorf("descripción = %q, esperaba que empezara por %q", got.Description, want)
+		}
+	})
+	t.Run("MAC sin alerta: no hace nada", func(t *testing.T) {
+		l := liveTestLive()
+		fireUnknownAlert(t, l, testClient("", "192.0.2.10"))
+		before := l.engine.List()
+
+		l.AmendUnknownDeviceName(macaddr.MustParse("02:00:00:00:00:99"), "Tablet")
+		l.AmendUnknownDeviceName(macaddr.MAC{}, "Tablet")
+
+		if after := l.engine.List(); !reflect.DeepEqual(after, before) {
+			t.Errorf("las alertas cambiaron:\nantes   %+v\ndespués %+v", before, after)
+		}
+	})
 }
 
 // Issue #1818: una MAC sin nombre que solo está en una FDB (bridge, AP o
