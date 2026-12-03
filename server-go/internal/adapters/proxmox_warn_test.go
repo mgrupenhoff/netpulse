@@ -8,6 +8,7 @@ import (
 	"sync"
 	"testing"
 
+	"github.com/gnacho/netpulse/agent/macaddr"
 	"github.com/gnacho/netpulse/server-go/internal/logonce"
 	"github.com/gnacho/netpulse/server-go/internal/pve"
 )
@@ -63,7 +64,7 @@ func TestFetchPveInventoryWarnsOncePerInvalidHwaddr(t *testing.T) {
 		if len(inv.ctByMAC) != 1 {
 			t.Fatalf("sondeo %d: ctByMAC = %+v (want solo la NIC válida)", i, inv.ctByMAC)
 		}
-		if _, ok := inv.ctByMAC["BC:24:11:00:00:02"]; !ok {
+		if _, ok := inv.ctByMAC[macaddr.MustParse("BC:24:11:00:00:02")]; !ok {
 			t.Fatalf("sondeo %d: falta la NIC válida en ctByMAC: %+v", i, inv.ctByMAC)
 		}
 	}
@@ -74,12 +75,12 @@ func TestFetchPveInventoryWarnsOncePerInvalidHwaddr(t *testing.T) {
 		t.Fatalf("avisos = %q (want uno para net0 y otro para net1)", lines)
 	}
 	for _, line := range lines {
-		if !strings.HasPrefix(line, "[netpulse:pve] ") || !strings.Contains(line, "pve-main lxc/100:") || !strings.Contains(line, `"xyz"`) {
+		if !strings.HasPrefix(line, "[netpulse:pve] ") || !strings.Contains(line, "pve-main lxc/100") || !strings.Contains(line, `ignoring invalid MAC "xyz"`) {
 			t.Fatalf("aviso sin contexto esperado: %q", line)
 		}
 	}
 	joined := strings.Join(lines, "\n")
-	if !strings.Contains(joined, "NIC net0") || !strings.Contains(joined, "NIC net1") {
+	if !strings.Contains(joined, "nic=net0") || !strings.Contains(joined, "nic=net1") {
 		t.Fatalf("avisos = %q (want net0 y net1)", lines)
 	}
 }
