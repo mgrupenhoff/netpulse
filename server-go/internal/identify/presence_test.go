@@ -174,6 +174,66 @@ func TestUnionIntervals(t *testing.T) {
 			t.Fatalf("segundo intervalo inesperado: %+v", got[1])
 		}
 	})
+
+	t.Run("anidado en otro router conserva la cola del intervalo cerrado", func(t *testing.T) {
+		got := UnionIntervals([][]deviceevents.Interval{
+			{{RouterID: "ap-1", StartMs: 1000, EndMs: p(10000)}},
+			{{RouterID: "ap-2", StartMs: 2000, EndMs: p(3000)}},
+		})
+		if len(got) != 3 {
+			t.Fatalf("esperaba 3 intervalos, obtuve %d: %+v", len(got), got)
+		}
+		if got[0].RouterID != "ap-1" || got[0].StartMs != 1000 || got[0].EndMs == nil || *got[0].EndMs != 2000 {
+			t.Fatalf("cabeza inesperada: %+v", got[0])
+		}
+		if got[1].RouterID != "ap-2" || got[1].StartMs != 2000 || got[1].EndMs == nil || *got[1].EndMs != 3000 {
+			t.Fatalf("tramo interno inesperado: %+v", got[1])
+		}
+		if got[2].RouterID != "ap-1" || got[2].StartMs != 3000 || got[2].EndMs == nil || *got[2].EndMs != 10000 {
+			t.Fatalf("cola inesperada: %+v", got[2])
+		}
+	})
+
+	t.Run("anidado en otro router conserva la cola del intervalo abierto", func(t *testing.T) {
+		got := UnionIntervals([][]deviceevents.Interval{
+			{{RouterID: "ap-1", StartMs: 1000, EndMs: nil}},
+			{{RouterID: "ap-2", StartMs: 2000, EndMs: p(3000)}},
+		})
+		if len(got) != 3 {
+			t.Fatalf("esperaba 3 intervalos, obtuve %d: %+v", len(got), got)
+		}
+		if got[0].RouterID != "ap-1" || got[0].StartMs != 1000 || got[0].EndMs == nil || *got[0].EndMs != 2000 {
+			t.Fatalf("cabeza inesperada: %+v", got[0])
+		}
+		if got[1].RouterID != "ap-2" || got[1].StartMs != 2000 || got[1].EndMs == nil || *got[1].EndMs != 3000 {
+			t.Fatalf("tramo interno inesperado: %+v", got[1])
+		}
+		if got[2].RouterID != "ap-1" || got[2].StartMs != 3000 || got[2].EndMs != nil {
+			t.Fatalf("cola abierta inesperada: %+v", got[2])
+		}
+	})
+
+	t.Run("igual inicio desempata de forma determinista y conserva la cola", func(t *testing.T) {
+		a := UnionIntervals([][]deviceevents.Interval{
+			{{RouterID: "ap-1", StartMs: 1000, EndMs: p(10000)}},
+			{{RouterID: "ap-2", StartMs: 1000, EndMs: p(3000)}},
+		})
+		b := UnionIntervals([][]deviceevents.Interval{
+			{{RouterID: "ap-2", StartMs: 1000, EndMs: p(3000)}},
+			{{RouterID: "ap-1", StartMs: 1000, EndMs: p(10000)}},
+		})
+		if len(a) != 2 || len(b) != 2 {
+			t.Fatalf("esperaba 2 intervalos en ambos órdenes, obtuve %+v y %+v", a, b)
+		}
+		for i := range a {
+			if a[i].RouterID != b[i].RouterID || a[i].StartMs != b[i].StartMs || *a[i].EndMs != *b[i].EndMs {
+				t.Fatalf("desempate no determinista en índice %d: %+v vs %+v", i, a[i], b[i])
+			}
+		}
+		if a[0].RouterID != "ap-2" || *a[0].EndMs != 3000 || a[1].RouterID != "ap-1" || a[1].StartMs != 3000 || *a[1].EndMs != 10000 {
+			t.Fatalf("resultado inesperado con igual inicio: %+v", a)
+		}
+	})
 }
 
 func TestLoadPresenceCombinesEarlierMAC(t *testing.T) {

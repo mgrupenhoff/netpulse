@@ -25,19 +25,21 @@ func TestScoreOverlap(t *testing.T) {
 	neverAway := func(string, int) bool { return false }
 	noExclude := map[string]bool{}
 
+	bg := context.Background()
+
 	t.Run("compañero real", func(t *testing.T) {
 		near := [][]string{
 			{"02:00:00:00:00:AA"},
 			{"02:00:00:00:00:AA"},
 			{"02:00:00:00:00:AA"},
 		}
-		names := func(mac string) (string, string, bool) {
+		names := func(_ context.Context, mac string) (string, string, bool) {
 			if mac == "02:00:00:00:00:AA" {
 				return "Phone", "known_mac", true
 			}
 			return "", "", false
 		}
-		got := ScoreOverlap(threeDays, near, make([]bool, 3), noExclude, alwaysAway, names, loc)
+		got := ScoreOverlap(bg, threeDays, near, make([]bool, 3), noExclude, alwaysAway, names, loc)
 		if got.Status != StatusOK {
 			t.Fatalf("estado = %q, esperaba %q", got.Status, StatusOK)
 		}
@@ -55,8 +57,8 @@ func TestScoreOverlap(t *testing.T) {
 			{"02:00:00:00:00:BB"},
 			{"02:00:00:00:00:BB"},
 		}
-		names := func(string) (string, string, bool) { return "Flapper", "dhcp", true }
-		got := ScoreOverlap(threeDays, near, make([]bool, 3), noExclude, neverAway, names, loc)
+		names := func(context.Context, string) (string, string, bool) { return "Flapper", "dhcp", true }
+		got := ScoreOverlap(bg, threeDays, near, make([]bool, 3), noExclude, neverAway, names, loc)
 		if got.Status != StatusOK {
 			t.Fatalf("estado = %q, esperaba %q", got.Status, StatusOK)
 		}
@@ -72,8 +74,8 @@ func TestScoreOverlap(t *testing.T) {
 			{"02:00:00:00:00:AA"},
 		}
 		crowded := []bool{true, true, true}
-		names := func(string) (string, string, bool) { return "Laptop", "dhcp", true }
-		got := ScoreOverlap(threeDays, near, crowded, noExclude, alwaysAway, names, loc)
+		names := func(context.Context, string) (string, string, bool) { return "Laptop", "dhcp", true }
+		got := ScoreOverlap(bg, threeDays, near, crowded, noExclude, alwaysAway, names, loc)
 		if got.Status != StatusCrowded {
 			t.Fatalf("estado = %q, esperaba %q", got.Status, StatusCrowded)
 		}
@@ -94,8 +96,8 @@ func TestScoreOverlap(t *testing.T) {
 			{"02:00:00:00:00:AA"},
 			{"02:00:00:00:00:AA"},
 		}
-		names := func(string) (string, string, bool) { return "Phone", "dhcp", true }
-		got := ScoreOverlap(sameDay, near, make([]bool, 2), noExclude, alwaysAway, names, loc)
+		names := func(context.Context, string) (string, string, bool) { return "Phone", "dhcp", true }
+		got := ScoreOverlap(bg, sameDay, near, make([]bool, 2), noExclude, alwaysAway, names, loc)
 		if got.Status != StatusOK || len(got.Matches) != 0 {
 			t.Fatalf("coincidir solo un día no debe puntuar, obtuve %+v", got)
 		}
@@ -108,8 +110,8 @@ func TestScoreOverlap(t *testing.T) {
 			{"02:00:00:00:00:01"},
 		}
 		exclude := map[string]bool{"02:00:00:00:00:01": true}
-		names := func(string) (string, string, bool) { return "Self", "manual", true }
-		got := ScoreOverlap(threeDays, near, make([]bool, 3), exclude, alwaysAway, names, loc)
+		names := func(context.Context, string) (string, string, bool) { return "Self", "manual", true }
+		got := ScoreOverlap(bg, threeDays, near, make([]bool, 3), exclude, alwaysAway, names, loc)
 		if got.Status != StatusOK || len(got.Matches) != 0 {
 			t.Fatalf("las MACs excluidas no deben aparecer, obtuve %+v", got)
 		}
@@ -121,8 +123,8 @@ func TestScoreOverlap(t *testing.T) {
 			{"02:00:00:00:00:AA"},
 			{"02:00:00:00:00:AA"},
 		}
-		names := func(string) (string, string, bool) { return "", "", false }
-		got := ScoreOverlap(threeDays, near, make([]bool, 3), noExclude, alwaysAway, names, loc)
+		names := func(context.Context, string) (string, string, bool) { return "", "", false }
+		got := ScoreOverlap(bg, threeDays, near, make([]bool, 3), noExclude, alwaysAway, names, loc)
 		if got.Status != StatusOK || len(got.Matches) != 0 {
 			t.Fatalf("dispositivos sin nombre no deben puntuar, obtuve %+v", got)
 		}
@@ -134,8 +136,8 @@ func TestScoreOverlap(t *testing.T) {
 			{"02:00:00:00:00:AA"},
 			{"02:00:00:00:00:AA"},
 		}
-		names := func(string) (string, string, bool) { return "iPhone", "dhcp", true }
-		got := ScoreOverlap(threeDays, near, make([]bool, 3), noExclude, alwaysAway, names, loc)
+		names := func(context.Context, string) (string, string, bool) { return "iPhone", "dhcp", true }
+		got := ScoreOverlap(bg, threeDays, near, make([]bool, 3), noExclude, alwaysAway, names, loc)
 		if len(got.Matches) != 1 || got.Matches[0].NameSource != "dhcp" {
 			t.Fatalf("esperaba NameSource=\"dhcp\", obtuve %+v", got.Matches)
 		}
@@ -164,10 +166,10 @@ func TestScoreOverlap(t *testing.T) {
 			{cands[1], cands[3]},
 			{cands[1]},
 		}
-		names := func(mac string) (string, string, bool) {
+		names := func(_ context.Context, mac string) (string, string, bool) {
 			return fmt.Sprintf("dev-%s", mac[len(mac)-2:]), "dhcp", true
 		}
-		got := ScoreOverlap(fiveDays, near, make([]bool, 5), noExclude, alwaysAway, names, loc)
+		got := ScoreOverlap(bg, fiveDays, near, make([]bool, 5), noExclude, alwaysAway, names, loc)
 		if got.Status != StatusOK {
 			t.Fatalf("estado = %q, esperaba %q", got.Status, StatusOK)
 		}
@@ -207,9 +209,11 @@ func TestLoadOverlap(t *testing.T) {
 	ctx := context.Background()
 
 	const (
-		targetMAC    = "02:00:00:00:00:01"
-		companionMAC = "02:00:00:00:00:AA"
-		flapperMAC   = "02:00:00:00:00:BB"
+		targetMAC      = "02:00:00:00:00:01"
+		companionMAC   = "02:00:00:00:00:AA"
+		companionAlias = "02:00:00:00:00:AC"
+		flapperMAC     = "02:00:00:00:00:BB"
+		flapperAlias   = "02:00:00:00:00:BC"
 	)
 
 	// Tres ausencias en tres días locales distintos: dos limpias y una con multitud.
@@ -236,18 +240,23 @@ func TestLoadOverlap(t *testing.T) {
 		}
 	}
 
-	// Compañero real: sale +90 s después y vuelve -60 s antes sin volver en medio.
-	for _, s := range stretches {
+	// Compañero real con alias enlazada: sale con una MAC y vuelve con la otra
+	// para ejercitar intersectFolded, buildCanonMembers y candidateStayedAway multi-MAC.
+	for i, s := range stretches {
 		insert(s.StartMs, targetMAC, deviceevents.StateOffline)
 		insert(*s.EndMs, targetMAC, deviceevents.StateOnline)
 
-		insert(s.StartMs+90_000, companionMAC, deviceevents.StateOffline)
-		insert(*s.EndMs-60_000, companionMAC, deviceevents.StateOnline)
+		depMAC, retMAC := companionAlias, companionMAC
+		if i%2 == 1 {
+			depMAC, retMAC = companionMAC, companionAlias
+		}
+		insert(s.StartMs+90_000, depMAC, deviceevents.StateOffline)
+		insert(*s.EndMs-60_000, retMAC, deviceevents.StateOnline)
 
-		// Dispositivo que parpadea: coincide en extremos pero vuelve online en medio.
+		// Dispositivo que parpadea: su alias vuelve online en medio de la ausencia.
 		insert(s.StartMs+30_000, flapperMAC, deviceevents.StateOffline)
-		insert(s.StartMs+(2*time.Hour).Milliseconds(), flapperMAC, deviceevents.StateOnline)
-		insert(s.StartMs+(3*time.Hour).Milliseconds(), flapperMAC, deviceevents.StateOffline)
+		insert(s.StartMs+(2*time.Hour).Milliseconds(), flapperAlias, deviceevents.StateOnline)
+		insert(s.StartMs+(3*time.Hour).Milliseconds(), flapperAlias, deviceevents.StateOffline)
 		insert(*s.EndMs-30_000, flapperMAC, deviceevents.StateOnline)
 	}
 
@@ -257,7 +266,15 @@ func TestLoadOverlap(t *testing.T) {
 		insert(stretches[2].StartMs+int64(i)*1000, mac, deviceevents.StateOffline)
 	}
 
-	names := func(mac string) (string, string, bool) {
+	links := map[string]string{
+		companionAlias: companionMAC,
+		flapperAlias:   flapperMAC,
+	}
+	sawBudgetDeadline := false
+	names := func(lookupCtx context.Context, mac string) (string, string, bool) {
+		if _, ok := lookupCtx.Deadline(); ok {
+			sawBudgetDeadline = true
+		}
 		switch mac {
 		case companionMAC:
 			return "Phone", "known_mac", true
@@ -269,7 +286,10 @@ func TestLoadOverlap(t *testing.T) {
 	}
 	exclude := map[string]bool{targetMAC: true}
 
-	got := LoadOverlap(ctx, sqldb, stretches, nil, exclude, names, now)
+	got := LoadOverlap(ctx, sqldb, stretches, links, exclude, names, now)
+	if !sawBudgetDeadline {
+		t.Fatalf("NameLookup debería recibir el contexto acotado por OverlapBudget")
+	}
 	if got.Status != StatusOK {
 		t.Fatalf("estado = %q, esperaba %q (%+v)", got.Status, StatusOK, got)
 	}

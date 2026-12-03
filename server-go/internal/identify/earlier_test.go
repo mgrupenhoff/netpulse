@@ -307,3 +307,58 @@ func TestLoadEarlierSkipsOnlineBeforeStopping(t *testing.T) {
 		t.Fatalf("esperaba la anterior %s pese a las MACs online más cercanas, obtuve %+v", oldMAC, got)
 	}
 }
+
+func TestFirstRouterFor(t *testing.T) {
+	ctx := context.Background()
+	base := time.Date(2026, 12, 1, 12, 0, 0, 0, time.UTC).UnixMilli()
+	const mac = "02:00:00:00:00:40"
+
+	t.Run("primer evento online cerca de first_seen devuelve su router", func(t *testing.T) {
+		sqldb := openIdentifyDB(t)
+		if err := deviceevents.Insert(sqldb, deviceevents.Event{
+			TsMs: base + 30_000, MAC: mac, RouterID: "ap-1", State: deviceevents.StateOnline,
+		}); err != nil {
+			t.Fatalf("insertar evento: %v", err)
+		}
+		got, err := firstRouterFor(ctx, sqldb, mac, base)
+		if err != nil {
+			t.Fatalf("firstRouterFor: %v", err)
+		}
+		if got != "ap-1" {
+			t.Fatalf("router = %q, esperaba ap-1", got)
+		}
+	})
+
+	t.Run("primer evento offline devuelve vacío", func(t *testing.T) {
+		sqldb := openIdentifyDB(t)
+		if err := deviceevents.Insert(sqldb, deviceevents.Event{
+			TsMs: base, MAC: mac, RouterID: "ap-1", State: deviceevents.StateOffline,
+		}); err != nil {
+			t.Fatalf("insertar evento: %v", err)
+		}
+		got, err := firstRouterFor(ctx, sqldb, mac, base)
+		if err != nil {
+			t.Fatalf("firstRouterFor: %v", err)
+		}
+		if got != "" {
+			t.Fatalf("router = %q, esperaba vacío cuando el primer evento es offline", got)
+		}
+	})
+
+	t.Run("primer evento más allá de HandoffAfter devuelve vacío", func(t *testing.T) {
+		sqldb := openIdentifyDB(t)
+		tooLate := base + HandoffAfter.Milliseconds() + time.Second.Milliseconds()
+		if err := deviceevents.Insert(sqldb, deviceevents.Event{
+			TsMs: tooLate, MAC: mac, RouterID: "ap-1", State: deviceevents.StateOnline,
+		}); err != nil {
+			t.Fatalf("insertar evento: %v", err)
+		}
+		got, err := firstRouterFor(ctx, sqldb, mac, base)
+		if err != nil {
+			t.Fatalf("firstRouterFor: %v", err)
+		}
+		if got != "" {
+			t.Fatalf("router = %q, esperaba vacío cuando el primer evento supera HandoffAfter", got)
+		}
+	})
+}

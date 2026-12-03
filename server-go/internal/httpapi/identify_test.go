@@ -107,6 +107,9 @@ func TestHandleIdentifyDemo(t *testing.T) {
 	if body.EarlierMAC.Status != identify.StatusOK || len(body.EarlierMAC.Candidates) != 1 {
 		t.Errorf("earlierMac inesperado en demo: %+v", body.EarlierMAC)
 	}
+	if body.EarlierMAC.Candidates[0].Name == "" || body.EarlierMAC.Candidates[0].NameSource == "" {
+		t.Errorf("demo debería incluir nombre y fuente en la candidata anterior: %+v", body.EarlierMAC.Candidates[0])
+	}
 	if body.Presence.Status != identify.StatusOK || len(body.Presence.Away) != 2 {
 		t.Errorf("presence inesperado en demo: %+v", body.Presence)
 	}
@@ -117,20 +120,26 @@ func TestHandleIdentifyDemo(t *testing.T) {
 
 func TestHandleIdentifyLive(t *testing.T) {
 	const (
-		oldMAC = "02:00:00:00:00:10"
-		newMAC = "02:00:00:00:00:11"
+		oldMAC       = "02:00:00:00:00:10"
+		newMAC       = "02:00:00:00:00:11"
+		companionMAC = "00:11:22:33:44:55"
+		ghostMAC     = "00:11:22:33:44:56"
 	)
 	ov := &adapters.Overview{
 		Devices: []adapters.Device{
 			{MAC: newMAC, RouterID: "ap-1", Band: "5 GHz", Online: true},
-			{MAC: "00:11:22:33:44:55", Name: "Tablet", NameSource: "known_mac", RouterID: "ap-2", Band: "5 GHz", Online: true},
+			{MAC: companionMAC, Name: "Tablet", NameSource: "known_mac", RouterID: "ap-2", Band: "5 GHz", Online: true},
+			// Fila fantasma offline sin nombre en snapshot: debe respaldarse en known_macs.
+			{MAC: ghostMAC, Name: ghostMAC, RouterID: "ap-2", Band: "5 GHz", Online: false},
 		},
 	}
 	ts := makeIdentifyTestServer(t, false, func() *adapters.Overview { return ov })
 
 	now := time.Now().UnixMilli()
 	hr := time.Hour.Milliseconds()
-	oldFirst := now - 48*hr
+	oldFirst := now - 72*hr
+	away1Start, away1End := now-56*hr, now-50*hr
+	away2Start, away2End := now-26*hr, now-20*hr
 	handoff := now - 2*hr
 	oldLast := handoff + 2 // 2 ms después del relevo
 
@@ -141,12 +150,31 @@ func TestHandleIdentifyLive(t *testing.T) {
 	); err != nil {
 		t.Fatalf("insertar device_seen: %v", err)
 	}
+	if _, err := ts.db.Exec(
+		`INSERT INTO known_macs (mac, name, created_at) VALUES (?, 'Phone', 0), (?, 'Speaker', 0)`,
+		oldMAC, ghostMAC,
+	); err != nil {
+		t.Fatalf("insertar known_macs: %v", err)
+	}
 	events := []deviceevents.Event{
 		{TsMs: oldFirst, MAC: oldMAC, RouterID: "ap-1", State: deviceevents.StateOnline},
-		{TsMs: oldFirst + 10*hr, MAC: oldMAC, RouterID: "ap-1", State: deviceevents.StateOffline},
-		{TsMs: oldFirst + 18*hr, MAC: oldMAC, RouterID: "ap-1", State: deviceevents.StateOnline},
+		{TsMs: away1Start, MAC: oldMAC, RouterID: "ap-1", State: deviceevents.StateOffline},
+		{TsMs: away1End, MAC: oldMAC, RouterID: "ap-1", State: deviceevents.StateOnline},
+		{TsMs: away2Start, MAC: oldMAC, RouterID: "ap-1", State: deviceevents.StateOffline},
+		{TsMs: away2End, MAC: oldMAC, RouterID: "ap-1", State: deviceevents.StateOnline},
 		{TsMs: oldLast, MAC: oldMAC, RouterID: "ap-1", State: deviceevents.StateOffline},
 		{TsMs: handoff, MAC: newMAC, RouterID: "ap-1", State: deviceevents.StateOnline},
+
+		// Compañero en snapshot y compañero fantasma con nombre en known_macs.
+		{TsMs: away1Start + 60_000, MAC: companionMAC, RouterID: "ap-2", State: deviceevents.StateOffline},
+		{TsMs: away1End - 60_000, MAC: companionMAC, RouterID: "ap-2", State: deviceevents.StateOnline},
+		{TsMs: away2Start + 60_000, MAC: companionMAC, RouterID: "ap-2", State: deviceevents.StateOffline},
+		{TsMs: away2End - 60_000, MAC: companionMAC, RouterID: "ap-2", State: deviceevents.StateOnline},
+
+		{TsMs: away1Start + 90_000, MAC: ghostMAC, RouterID: "ap-2", State: deviceevents.StateOffline},
+		{TsMs: away1End - 90_000, MAC: ghostMAC, RouterID: "ap-2", State: deviceevents.StateOnline},
+		{TsMs: away2Start + 90_000, MAC: ghostMAC, RouterID: "ap-2", State: deviceevents.StateOffline},
+		{TsMs: away2End - 90_000, MAC: ghostMAC, RouterID: "ap-2", State: deviceevents.StateOnline},
 	}
 	for _, ev := range events {
 		if err := deviceevents.Insert(ts.db.DB, ev); err != nil {
@@ -169,6 +197,10 @@ func TestHandleIdentifyLive(t *testing.T) {
 	if len(body.EarlierMAC.Candidates) != 1 || body.EarlierMAC.Candidates[0].MAC != oldMAC {
 		t.Fatalf("candidatas inesperadas: %+v", body.EarlierMAC.Candidates)
 	}
+	cand := body.EarlierMAC.Candidates[0]
+	if cand.Name != "Phone" || cand.NameSource != "known_mac" || cand.NameGenerated {
+		t.Fatalf("nombre de la candidata anterior inesperado: %+v", cand)
+	}
 	if body.Presence.Status != identify.StatusOK {
 		t.Fatalf("presence.status = %q, esperaba %q", body.Presence.Status, identify.StatusOK)
 	}
@@ -182,10 +214,27 @@ func TestHandleIdentifyLive(t *testing.T) {
 	if !hasEarlierHistory {
 		t.Fatalf("los intervalos de presencia deberían incluir el historial previo al relevo: %+v", body.Presence.Intervals)
 	}
+	if body.Overlap.Status != identify.StatusOK {
+		t.Fatalf("overlap.status = %q, esperaba %q (%+v)", body.Overlap.Status, identify.StatusOK, body.Overlap)
+	}
+	if body.Overlap.Counted != 2 || len(body.Overlap.Matches) != 2 {
+		t.Fatalf("overlap inesperado: %+v", body.Overlap)
+	}
+	gotByMAC := map[string]identify.OverlapMatch{}
+	for _, m := range body.Overlap.Matches {
+		gotByMAC[m.MAC] = m
+	}
+	if m, ok := gotByMAC[companionMAC]; !ok || m.Name != "Tablet" || m.NameSource != "known_mac" || m.Matched != 2 {
+		t.Fatalf("faltó el compañero del snapshot en overlap: %+v", body.Overlap.Matches)
+	}
+	if m, ok := gotByMAC[ghostMAC]; !ok || m.Name != "Speaker" || m.NameSource != "known_mac" || m.Matched != 2 {
+		t.Fatalf("faltó el respaldo en known_macs para el compañero fantasma: %+v", body.Overlap.Matches)
+	}
 }
 
 func TestHandleIdentifyWired(t *testing.T) {
-	const wiredMAC = "00:11:22:33:44:66"
+	// Incluso con MAC localmente administrada (p. ej. VM cableada), earlierMac es not_applicable.
+	const wiredMAC = "02:00:00:00:00:66"
 	ov := &adapters.Overview{
 		Devices: []adapters.Device{
 			{MAC: wiredMAC, RouterID: "ap-1", Band: "cable", Online: true},
@@ -201,6 +250,9 @@ func TestHandleIdentifyWired(t *testing.T) {
 	var body identifyBody
 	if err := json.NewDecoder(resp.Body).Decode(&body); err != nil {
 		t.Fatalf("decodificar respuesta wired: %v", err)
+	}
+	if body.EarlierMAC.Status != identify.StatusNotApplicable {
+		t.Fatalf("earlierMac.status = %q, esperaba %q", body.EarlierMAC.Status, identify.StatusNotApplicable)
 	}
 	if body.Presence.Status != identify.StatusWired {
 		t.Fatalf("presence.status = %q, esperaba %q", body.Presence.Status, identify.StatusWired)

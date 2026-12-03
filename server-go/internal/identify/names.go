@@ -3,9 +3,31 @@ package identify
 import (
 	"context"
 	"database/sql"
+	"regexp"
+	"strings"
 
 	"github.com/gnacho/netpulse/agent/macaddr"
 )
+
+var (
+	generatedPlatformNameRE  = regexp.MustCompile(`^(?:android|iphone|ipad|tablet|phone|device)[-_]([a-z0-9]{6,})$`)
+	generatedTechnicalNameRE = regexp.MustCompile(`^(?:shelly|esphome|esp|tasmota|plug)[a-z0-9]*[-_][0-9a-f]{6,12}$`)
+)
+
+// IsGeneratedName indica si un nombre es un identificador generado
+// automáticamente y no un nombre útil elegido por el propietario. Los patrones
+// son estrechos a propósito para no rebajar modelos, versiones ni lugares.
+func IsGeneratedName(value string) bool {
+	name := strings.ToLower(strings.TrimSpace(value))
+	if name == "" {
+		return false
+	}
+	if generatedTechnicalNameRE.MatchString(name) {
+		return true
+	}
+	match := generatedPlatformNameRE.FindStringSubmatch(name)
+	return len(match) == 2 && strings.ContainsAny(match[1], "0123456789")
+}
 
 // LoadStoredName devuelve el nombre guardado de mac y su fuente, con la misma
 // precedencia que la lista de dispositivos: device_overrides (manual) >

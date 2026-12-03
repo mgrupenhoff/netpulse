@@ -14,7 +14,7 @@ import (
 
 // NameLookup resuelve el nombre visible y la fuente del nombre de una MAC.
 // ok=false indica que el dispositivo no tiene nombre utilizable.
-type NameLookup func(string) (name, source string, ok bool)
+type NameLookup func(context.Context, string) (name, source string, ok bool)
 
 // OverlapMatch representa un dispositivo nombrado cuyas ausencias coinciden
 // con las del objetivo.
@@ -40,6 +40,7 @@ type Overlap struct {
 // superó el umbral de multitud; stayedAway(mac, i) verifica que no hubo ningún
 // online intermedio.
 func ScoreOverlap(
+	ctx context.Context,
 	stretches []Stretch,
 	near [][]string,
 	crowded []bool,
@@ -48,6 +49,9 @@ func ScoreOverlap(
 	names NameLookup,
 	loc *time.Location,
 ) Overlap {
+	if ctx == nil {
+		ctx = context.Background()
+	}
 	if loc == nil {
 		loc = time.Local
 	}
@@ -122,10 +126,10 @@ func ScoreOverlap(
 	named := make([]namedCandidate, 0, min(len(rawList), MaxCandidates))
 	if names != nil {
 		for _, c := range rawList {
-			if len(named) >= MaxCandidates {
+			if len(named) >= MaxCandidates || ctx.Err() != nil {
 				break
 			}
-			name, source, ok := names(c.mac)
+			name, source, ok := names(ctx, c.mac)
 			if !ok || name == "" {
 				continue
 			}
@@ -244,7 +248,7 @@ func LoadOverlap(ctx context.Context, db *sql.DB, stretches []Stretch, links map
 		return ok
 	}
 
-	res := ScoreOverlap(completed, near, crowded, exclude, stayedAway, names, time.Local)
+	res := ScoreOverlap(budgetCtx, completed, near, crowded, exclude, stayedAway, names, time.Local)
 	if budgetExceeded || budgetCtx.Err() != nil {
 		return Overlap{Status: StatusSkipped, Matches: []OverlapMatch{}}
 	}

@@ -22,11 +22,14 @@ type Seen struct {
 
 // EarlierCandidate describe una MAC privada anterior compatible con el objetivo.
 type EarlierCandidate struct {
-	MAC         string `json:"mac"`
-	FirstSeenMs int64  `json:"firstSeenMs"`
-	LastSeenMs  int64  `json:"lastSeenMs"`
-	RouterID    string `json:"routerId"`
-	Linked      bool   `json:"linked"`
+	MAC           string `json:"mac"`
+	FirstSeenMs   int64  `json:"firstSeenMs"`
+	LastSeenMs    int64  `json:"lastSeenMs"`
+	RouterID      string `json:"routerId"`
+	Linked        bool   `json:"linked"`
+	Name          string `json:"name,omitempty"`
+	NameSource    string `json:"nameSource,omitempty"`
+	NameGenerated bool   `json:"nameGenerated,omitempty"`
 }
 
 // Earlier es el resultado de la sección «MAC privada anterior».

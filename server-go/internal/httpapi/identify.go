@@ -51,17 +51,14 @@ func (s *server) handleDeviceIdentify(w http.ResponseWriter, r *http.Request) {
 	}
 	canonical, aliases := identify.LinkSet(links, mac)
 
-	earlier, err := identify.LoadEarlier(ctx, s.db.DB, canonical, links, snap.online)
-	if err != nil {
-		writeError(w, http.StatusInternalServerError, "db_error")
-		return
-	}
-
 	dev, inSnap := snap.find(canonical, mac)
 	if inSnap && strings.EqualFold(dev.Band, "cable") {
 		writeJSON(w, http.StatusOK, identifyResponse{
-			MAC:        mac,
-			EarlierMAC: earlier,
+			MAC: mac,
+			EarlierMAC: identify.Earlier{
+				Status:     identify.StatusNotApplicable,
+				Candidates: []identify.EarlierCandidate{},
+			},
 			Presence: identify.Presence{
 				Status:    identify.StatusWired,
 				Intervals: []deviceevents.Interval{},
@@ -75,10 +72,21 @@ func (s *server) handleDeviceIdentify(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	var earlierMAC string
-	if earlier.Status == identify.StatusOK && len(earlier.Candidates) == 1 {
-		earlierMAC = earlier.Candidates[0].MAC
+	earlier, err := identify.LoadEarlier(ctx, s.db.DB, canonical, links, snap.online)
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, "db_error")
+		return
 	}
+	for i := range earlier.Candidates {
+		name, source, ok := identify.LoadStoredName(ctx, s.db.DB, earlier.Candidates[i].MAC)
+		if ok {
+			earlier.Candidates[i].Name = name
+			earlier.Candidates[i].NameSource = source
+			earlier.Candidates[i].NameGenerated = identify.IsGeneratedName(name)
+		}
+	}
+
+	earlierMAC := singleUnlinkedEarlier(earlier)
 
 	firstSeenMs := dev.FirstSeenMs
 	if firstSeenMs <= 0 {
@@ -105,6 +113,9 @@ func (s *server) handleDeviceIdentify(w http.ResponseWriter, r *http.Request) {
 	// La tira del diálogo cubre 7 días; las ausencias usadas en overlap pueden
 	// venir de hasta OverlapWindow (14 días).
 	presence.Intervals = clipIntervalsSince(presence.Intervals, now.Add(-7*24*time.Hour).UnixMilli())
+	if presence.Status == identify.StatusOK && len(presence.Intervals) == 0 && len(presence.Away) == 0 {
+		presence.Status = identify.StatusInsufficient
+	}
 
 	writeJSON(w, http.StatusOK, identifyResponse{
 		MAC:        mac,
@@ -191,7 +202,7 @@ func (s *server) newIdentifySnapshot(ctx context.Context, nowMs int64) *identify
 	fallbackCache := map[string]cachedName{}
 	fallbackQueries := 0
 
-	snap.names = func(m string) (string, string, bool) {
+	snap.names = func(lookupCtx context.Context, m string) (string, string, bool) {
 		if m == "" {
 			return "", "", false
 		}
@@ -200,18 +211,19 @@ func (s *server) newIdentifySnapshot(ctx context.Context, nowMs int64) *identify
 				if d.NameSource != "" && d.Name != "" && macaddr.Normalize(d.Name) != m {
 					return d.Name, d.NameSource, true
 				}
-				return "", "", false
 			}
 		}
 		if c, ok := fallbackCache[m]; ok {
 			return c.name, c.source, c.ok
 		}
-		if fallbackQueries >= identify.MaxCandidates {
+		if fallbackQueries >= identify.MaxCandidates || lookupCtx.Err() != nil {
 			return "", "", false
 		}
 		fallbackQueries++
-		name, source, ok := identify.LoadStoredName(ctx, s.db.DB, m)
-		fallbackCache[m] = cachedName{name: name, source: source, ok: ok}
+		name, source, ok := identify.LoadStoredName(lookupCtx, s.db.DB, m)
+		if lookupCtx.Err() == nil {
+			fallbackCache[m] = cachedName{name: name, source: source, ok: ok}
+		}
 		return name, source, ok
 	}
 
@@ -241,6 +253,25 @@ func (s *server) identifyWindow() time.Duration {
 		}
 	}
 	return window
+}
+
+// singleUnlinkedEarlier devuelve la única candidata no enlazada cuando
+// earlier tiene estado ok; si no hay o hay más de una, devuelve vacío.
+func singleUnlinkedEarlier(e identify.Earlier) string {
+	if e.Status != identify.StatusOK {
+		return ""
+	}
+	var found string
+	for _, c := range e.Candidates {
+		if c.Linked {
+			continue
+		}
+		if found != "" {
+			return ""
+		}
+		found = c.MAC
+	}
+	return found
 }
 
 func isWirelessBand(band string) bool {
@@ -305,6 +336,8 @@ func demoIdentify(mac string, now time.Time) identifyResponse {
 					LastSeenMs:  handoff + 2,
 					RouterID:    "ap-1",
 					Linked:      false,
+					Name:        "Tablet",
+					NameSource:  "known_mac",
 				},
 			},
 		},

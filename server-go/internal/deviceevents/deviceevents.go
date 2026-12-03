@@ -144,7 +144,7 @@ func Intervals(ctx context.Context, db *sql.DB, mac string, sinceMs int64) ([]In
 	if err != nil {
 		return nil, err
 	}
-	roamEv, err := listConnectedAsc(ctx, db, mac, sinceMs)
+	roamEv, err := ListConnectedAsc(ctx, db, mac, sinceMs)
 	if err != nil {
 		return nil, err
 	}
@@ -198,10 +198,10 @@ func ListStateEventsAsc(ctx context.Context, db *sql.DB, mac string, sinceMs int
 	return out, nil
 }
 
-// listConnectedAsc devuelve los roam_events 'connected' de la MAC en
+// ListConnectedAsc devuelve los roam_events 'connected' de la MAC en
 // ascendente (el feed hostapd/DAWN tiene la MAC tal cual la loguea hostapd:
 // mayúsculas con ':').
-func listConnectedAsc(ctx context.Context, db *sql.DB, mac string, sinceMs int64) ([]Event, error) {
+func ListConnectedAsc(ctx context.Context, db *sql.DB, mac string, sinceMs int64) ([]Event, error) {
 	rows, err := db.QueryContext(ctx, `SELECT ts_ms, router_id FROM roam_events
 		WHERE mac = ? AND type = 'connected' AND ts_ms >= ? ORDER BY ts_ms ASC`, mac, sinceMs)
 	if err != nil {

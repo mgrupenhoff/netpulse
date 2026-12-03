@@ -88,8 +88,9 @@ func AwayStretches(events []deviceevents.Event, nowMs int64) []Stretch {
 }
 
 // UnionIntervals combina intervalos de varias MACs en una línea temporal sin
-// solapes: funde intervalos solapados o contiguos del mismo router y recorta el
-// tramo anterior donde empieza el siguiente si cambia de router.
+// solapes: funde intervalos solapados o contiguos del mismo router, y cuando
+// un tramo de otro router solapa a otro conserva tanto el tramo previo como la
+// cola no cubierta del intervalo más largo o abierto.
 func UnionIntervals(sets [][]deviceevents.Interval) []deviceevents.Interval {
 	all := make([]deviceevents.Interval, 0)
 	for _, set := range sets {
@@ -104,34 +105,97 @@ func UnionIntervals(sets [][]deviceevents.Interval) []deviceevents.Interval {
 		return []deviceevents.Interval{}
 	}
 	sort.Slice(all, func(i, j int) bool {
-		return all[i].StartMs < all[j].StartMs
+		return intervalLess(all[i], all[j])
 	})
 
-	out := []deviceevents.Interval{all[0]}
-	for _, cur := range all[1:] {
-		last := &out[len(out)-1]
-		if last.EndMs != nil && cur.StartMs > *last.EndMs {
-			out = append(out, cur)
+	out := make([]deviceevents.Interval, 0, len(all))
+	for _, cur := range all {
+		out = overlayInterval(out, cur)
+	}
+	return mergeAdjacentIntervals(out)
+}
+
+func intervalLess(a, b deviceevents.Interval) bool {
+	if a.StartMs != b.StartMs {
+		return a.StartMs < b.StartMs
+	}
+	// A igual inicio, el más largo (o abierto) va primero para conservar su cola
+	// si un tramo más corto de otro router lo cubre al principio.
+	if c := cmpEndMs(a.EndMs, b.EndMs); c != 0 {
+		return c > 0
+	}
+	return a.RouterID < b.RouterID
+}
+
+// cmpEndMs compara extremos superiores tratando nil (abierto) como +∞.
+func cmpEndMs(a, b *int64) int {
+	switch {
+	case a == nil && b == nil:
+		return 0
+	case a == nil:
+		return 1
+	case b == nil:
+		return -1
+	case *a < *b:
+		return -1
+	case *a > *b:
+		return 1
+	default:
+		return 0
+	}
+}
+
+// overlayInterval inserta cur sobre una lista ordenada y disjunta, recortando
+// los tramos solapados y conservando sus cabezas y colas no cubiertas.
+func overlayInterval(sorted []deviceevents.Interval, cur deviceevents.Interval) []deviceevents.Interval {
+	next := make([]deviceevents.Interval, 0, len(sorted)+2)
+	placed := false
+	for _, iv := range sorted {
+		if iv.EndMs != nil && *iv.EndMs <= cur.StartMs {
+			next = append(next, iv)
 			continue
 		}
-		if last.RouterID == cur.RouterID || last.RouterID == "" || cur.RouterID == "" {
+		if cur.EndMs != nil && iv.StartMs >= *cur.EndMs {
+			if !placed {
+				next = append(next, cur)
+				placed = true
+			}
+			next = append(next, iv)
+			continue
+		}
+		if iv.StartMs < cur.StartMs {
+			cut := cur.StartMs
+			next = append(next, deviceevents.Interval{RouterID: iv.RouterID, StartMs: iv.StartMs, EndMs: &cut})
+		}
+		if !placed {
+			next = append(next, cur)
+			placed = true
+		}
+		if cur.EndMs != nil && cmpEndMs(iv.EndMs, cur.EndMs) > 0 {
+			next = append(next, deviceevents.Interval{RouterID: iv.RouterID, StartMs: *cur.EndMs, EndMs: iv.EndMs})
+		}
+	}
+	if !placed {
+		next = append(next, cur)
+	}
+	return next
+}
+
+func mergeAdjacentIntervals(sorted []deviceevents.Interval) []deviceevents.Interval {
+	if len(sorted) <= 1 {
+		return sorted
+	}
+	out := sorted[:1]
+	for _, cur := range sorted[1:] {
+		last := &out[len(out)-1]
+		if last.EndMs != nil && *last.EndMs == cur.StartMs &&
+			(last.RouterID == cur.RouterID || last.RouterID == "" || cur.RouterID == "") {
 			if last.RouterID == "" {
 				last.RouterID = cur.RouterID
 			}
-			last.EndMs = maxEndMs(last.EndMs, cur.EndMs)
+			last.EndMs = cur.EndMs
 			continue
 		}
-		// Routers distintos: si solo se tocan en el borde, se conservan aparte.
-		if last.EndMs != nil && cur.StartMs == *last.EndMs {
-			out = append(out, cur)
-			continue
-		}
-		if cur.StartMs == last.StartMs {
-			*last = cur
-			continue
-		}
-		cut := cur.StartMs
-		last.EndMs = &cut
 		out = append(out, cur)
 	}
 	return out
@@ -181,36 +245,24 @@ func LoadPresence(ctx context.Context, db *sql.DB, macs []string, earlier string
 	allEvents := []deviceevents.Event{}
 
 	for _, m := range targetMACs {
-		ivs, err := deviceevents.Intervals(ctx, db, m, sinceMs)
+		ivs, evs, err := loadMACPresence(ctx, db, m, sinceMs)
 		if err != nil {
 			return Presence{}, err
 		}
 		sets = append(sets, ivs)
-
-		evs, err := loadStateEventsWithCarry(ctx, db, m, sinceMs)
-		if err != nil {
-			return Presence{}, err
-		}
 		allEvents = append(allEvents, evs...)
 	}
 
 	if earlierMAC != "" {
-		ivs, err := deviceevents.Intervals(ctx, db, earlierMAC, sinceMs)
+		ivs, evs, err := loadMACPresence(ctx, db, earlierMAC, sinceMs)
 		if err != nil {
 			return Presence{}, err
 		}
 		if targetFirstSeenMs > 0 {
 			ivs = capIntervalsAt(ivs, targetFirstSeenMs)
-		}
-		sets = append(sets, ivs)
-
-		evs, err := loadStateEventsWithCarry(ctx, db, earlierMAC, sinceMs)
-		if err != nil {
-			return Presence{}, err
-		}
-		if targetFirstSeenMs > 0 {
 			evs = capEarlierEventsAt(evs, earlierMAC, targetFirstSeenMs)
 		}
+		sets = append(sets, ivs)
 		allEvents = append(allEvents, evs...)
 	}
 
@@ -238,26 +290,37 @@ func LoadPresence(ctx context.Context, db *sql.DB, macs []string, earlier string
 	}, nil
 }
 
-// loadStateEventsWithCarry carga los device_events de mac desde sinceMs y, si
-// la MAC ya estaba online antes de sinceMs, antepone un online sintético en
-// sinceMs para que el seguimiento multi-MAC sepa que arrancó conectada.
-func loadStateEventsWithCarry(ctx context.Context, db *sql.DB, mac string, sinceMs int64) ([]deviceevents.Event, error) {
-	evs, err := deviceevents.ListStateEventsAsc(ctx, db, mac, sinceMs)
+// loadMACPresence consulta una sola vez los device_events, el estado previo a
+// sinceMs y los roam_events 'connected' de mac, devolviendo tanto sus tramos
+// como los eventos de estado con arrastre para AwayStretches.
+func loadMACPresence(ctx context.Context, db *sql.DB, mac string, sinceMs int64) ([]deviceevents.Interval, []deviceevents.Event, error) {
+	devEv, err := deviceevents.ListStateEventsAsc(ctx, db, mac, sinceMs)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
+	roamEv, err := deviceevents.ListConnectedAsc(ctx, db, mac, sinceMs)
+	if err != nil {
+		return nil, nil, err
+	}
+	var openAt int64
+	var openRouter string
 	if sinceMs > 0 {
 		if st, router, ok := deviceevents.LastStateBefore(ctx, db, mac, sinceMs); ok && st == deviceevents.StateOnline {
-			carry := deviceevents.Event{
-				TsMs:     sinceMs,
-				MAC:      mac,
-				RouterID: router,
-				State:    deviceevents.StateOnline,
-			}
-			evs = append([]deviceevents.Event{carry}, evs...)
+			openAt = sinceMs
+			openRouter = router
 		}
 	}
-	return evs, nil
+	ivs := deviceevents.BuildIntervals(devEv, roamEv, openAt, openRouter)
+	if openAt > 0 {
+		carry := deviceevents.Event{
+			TsMs:     sinceMs,
+			MAC:      mac,
+			RouterID: openRouter,
+			State:    deviceevents.StateOnline,
+		}
+		devEv = append([]deviceevents.Event{carry}, devEv...)
+	}
+	return ivs, devEv, nil
 }
 
 // capIntervalsAt recorta los intervalos de la MAC anterior al instante capMs.
@@ -310,14 +373,4 @@ func cloneInterval(iv deviceevents.Interval) deviceevents.Interval {
 		StartMs:  iv.StartMs,
 		EndMs:    end,
 	}
-}
-
-func maxEndMs(a, b *int64) *int64 {
-	if a == nil || b == nil {
-		return nil
-	}
-	if *a >= *b {
-		return a
-	}
-	return b
 }

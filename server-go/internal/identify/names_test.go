@@ -33,4 +33,30 @@ func TestLoadStoredName(t *testing.T) {
 
 	exec(`INSERT INTO known_macs (mac, name, created_at) VALUES (?, 'Tablet', 0)`, mac)
 	t.Run("known_macs gana a device_seen", func(t *testing.T) { check(t, "Tablet", "known_mac", true) })
+
+	exec(`INSERT INTO device_overrides (mac, name, created_at, updated_at) VALUES (?, 'Laptop', 0, 0)`, mac)
+	t.Run("device_overrides gana a known_macs y device_seen", func(t *testing.T) { check(t, "Laptop", "manual", true) })
+}
+
+func TestIsGeneratedName(t *testing.T) {
+	cases := []struct {
+		name string
+		in   string
+		want bool
+	}{
+		{name: "sufijo aleatorio android", in: "android-7F3A9C2D", want: true},
+		{name: "sufijo técnico shelly", in: "shelly1-8CAAB50000A2", want: true},
+		{name: "sufijo técnico esphome", in: "esphome-abcdef12", want: true},
+		{name: "nombre elegido por el usuario", in: "Phone-de-Ana", want: false},
+		{name: "versión de android no es aleatorio", in: "android-13", want: false},
+		{name: "ubicación en shelly no es sufijo técnico", in: "shelly1-kitchen", want: false},
+		{name: "vacío", in: "", want: false},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := IsGeneratedName(tc.in); got != tc.want {
+				t.Errorf("IsGeneratedName(%q) = %v, esperaba %v", tc.in, got, tc.want)
+			}
+		})
+	}
 }
