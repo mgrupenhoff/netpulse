@@ -5,6 +5,7 @@ package adapters
 
 import (
 	"fmt"
+	"maps"
 	"strings"
 	"testing"
 
@@ -425,6 +426,208 @@ func TestLiveTrackUnknownDevices(t *testing.T) {
 	}
 }
 
+const unknownTestMAC = "11:22:33:44:55:66"
+
+// testClient: cliente online en living; sin name queda sin nombre (Name == MAC).
+func testClient(name, ip string) Device {
+	if name == "" {
+		name = unknownTestMAC
+	}
+	return Device{MAC: macaddr.MustParse(unknownTestMAC), Name: name, IP: ip, RouterID: "living", Online: true, Band: "5 GHz"}
+}
+
+// withSSID devuelve una copia de d en ese SSID y, si private, con MAC privada.
+func withSSID(d Device, ssid string, private bool) Device {
+	d.SSID, d.RandomMAC = ssid, private
+	return d
+}
+
+// tickUnknownGrace recorre la secuencia que dispara la alerta: siembra, se
+// desconecta y vuelve unknownGraceNum ticks sin nombre.
+func tickUnknownGrace(l *Live, devices []Device) {
+	l.trackUnknownDevices(devices, nil)
+	l.trackUnknownDevices(nil, nil)
+	for range l.unknownGraceNum {
+		l.trackUnknownDevices(devices, nil)
+	}
+}
+
+// fireUnknownAlert deja abierta la alerta de desconocido de d y la devuelve.
+func fireUnknownAlert(t *testing.T, l *Live, d Device) AlertEvent {
+	t.Helper()
+	tickUnknownGrace(l, []Device{d})
+	list := l.engine.List()
+	if len(list) != 1 {
+		t.Fatalf("alertas tras la gracia: %d, esperaba 1", len(list))
+	}
+	return list[0]
+}
+
+// La alerta salió cuando el cliente aún no tenía nombre; cuando aparece (o
+// llegan datos que faltaban) se enmienda en sitio: mismo ID y ts, sin segunda
+// alerta ni push, sin pisar lo que ya traía.
+func TestLiveUnknownDeviceAmend(t *testing.T) {
+	const ip = "192.0.2.10"
+	// descripción esperada: nombre (MAC) · ip + dónde + banda.
+	desc := func(name string) string {
+		return name + " (" + unknownTestMAC + ") · " + ip + " connected to living · 5 GHz"
+	}
+	cases := []struct {
+		name  string
+		first Device
+		later []Device
+		want  map[string]string
+		desc  string
+	}{
+		{
+			name:  "con nombre",
+			first: testClient("", ip),
+			later: []Device{testClient("phone", ip)},
+			want:  map[string]string{"name": "phone", "ip": ip},
+			desc:  desc("phone"),
+		},
+		{
+			name:  "rellena la IP",
+			first: testClient("", ""),
+			later: []Device{testClient("phone", ip)},
+			want:  map[string]string{"name": "phone", "ip": ip},
+			desc:  desc("phone"),
+		},
+		{
+			name:  "IP tardía tras el nombre",
+			first: testClient("", ""),
+			later: []Device{testClient("phone", ""), testClient("phone", ip)},
+			want:  map[string]string{"name": "phone", "ip": ip},
+			desc:  desc("phone"),
+		},
+		{
+			name:  "SSID y MAC privada tardíos tras nombre e IP",
+			first: testClient("", ip),
+			later: []Device{testClient("phone", ip), withSSID(testClient("phone", ip), "guest", true)},
+			want:  map[string]string{"name": "phone", "ssid": "guest", "randomMac": "true"},
+			desc:  desc("phone"),
+		},
+		{
+			name:  "no pisa los datos que ya traía",
+			first: withSSID(testClient("", ip), "guest", false),
+			later: []Device{withSSID(testClient("phone", "192.0.2.99"), "other", false)},
+			want:  map[string]string{"name": "phone", "ip": ip, "ssid": "guest"},
+			desc:  desc("phone"),
+		},
+		{
+			name:  "un nombre elegido no se sustituye por uno generado",
+			first: testClient("", ip),
+			later: []Device{testClient("Pixel", ip), testClient("android-1a2b3c4d", ip)},
+			want:  map[string]string{"name": "Pixel"},
+			desc:  desc("Pixel"),
+		},
+		{
+			name:  "un nombre elegido conservado no impide rellenar el resto",
+			first: testClient("", ""),
+			later: []Device{testClient("Pixel", ""), withSSID(testClient("android-1a2b3c4d", ip), "guest", false)},
+			want:  map[string]string{"name": "Pixel", "ip": ip, "ssid": "guest"},
+			desc:  desc("Pixel"),
+		},
+		{
+			name:  "un nombre generado se sustituye por uno elegido",
+			first: testClient("", ip),
+			later: []Device{testClient("android-1a2b3c4d", ip), testClient("Pixel", ip)},
+			want:  map[string]string{"name": "Pixel"},
+			desc:  desc("Pixel"),
+		},
+		{
+			name:  "un nombre elegido se sustituye por otro (renombrado)",
+			first: testClient("", ip),
+			later: []Device{testClient("phone", ip), testClient("Pixel", ip)},
+			want:  map[string]string{"name": "Pixel"},
+			desc:  desc("Pixel"),
+		},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			l := liveTestLive()
+			spy := &notifySpy{}
+			l.engine.SetNotifier(spy)
+			first := fireUnknownAlert(t, l, c.first)
+			notified := len(spy.got)
+
+			for _, d := range c.later {
+				l.trackUnknownDevices([]Device{d}, nil)
+			}
+
+			list := l.engine.List()
+			if len(list) != 1 {
+				t.Fatalf("alertas tras enmendar: %d, esperaba 1", len(list))
+			}
+			got := list[0]
+			if got.ID != first.ID || got.Ts != first.Ts {
+				t.Fatalf("ID/ts: %s/%d, esperaba %s/%d", got.ID, got.Ts, first.ID, first.Ts)
+			}
+			if len(spy.got) != notified {
+				t.Fatalf("avisos: %d, esperaba %d (la enmienda no avisa)", len(spy.got), notified)
+			}
+			for k, v := range c.want {
+				if got.Vars[k] != v {
+					t.Fatalf("var %q = %q, esperaba %q (vars: %+v)", k, got.Vars[k], v, got.Vars)
+				}
+			}
+			if got.Description != c.desc {
+				t.Fatalf("descripción: %q, esperaba %q", got.Description, c.desc)
+			}
+		})
+	}
+}
+
+// ssid y randomMac viajan en vars solo cuando se conocen: ausentes, no vacíos.
+func TestLiveEmitUnknownDeviceSSIDAndRandomMAC(t *testing.T) {
+	cases := []struct {
+		name string
+		d    Device
+		want map[string]string // var → valor; "" = debe faltar
+	}{
+		{"con SSID y MAC privada", withSSID(testClient("", ""), "guest", true), map[string]string{"ssid": "guest", "randomMac": "true"}},
+		{"sin ninguno", testClient("", ""), map[string]string{"ssid": "", "randomMac": ""}},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			l := liveTestLive()
+			l.mu.Lock()
+			l.emitUnknownDevice(c.d, nil, nil)
+			l.mu.Unlock()
+			vars := l.engine.List()[0].Vars
+			for k, want := range c.want {
+				got, ok := vars[k]
+				if got != want || (want == "" && ok) {
+					t.Fatalf("var %q = %q (presente: %v), esperaba %q: %+v", k, got, ok, want, vars)
+				}
+			}
+		})
+	}
+}
+
+func TestUnknownDeviceDescription(t *testing.T) {
+	const mac = unknownTestMAC
+	cases := []struct {
+		name string
+		vars map[string]string
+		want string
+	}{
+		{"sin ip", map[string]string{"mac": mac, "where": "living"}, mac + " connected to living"},
+		{"con ip", map[string]string{"mac": mac, "where": "living", "ip": "192.0.2.10"}, mac + " · 192.0.2.10 connected to living"},
+		{"con nombre", map[string]string{"mac": mac, "where": "living", "ip": "192.0.2.10", "name": "phone"}, "phone (" + mac + ") · 192.0.2.10 connected to living"},
+		{"con nombre sin ip", map[string]string{"mac": mac, "where": "living", "name": "phone"}, "phone (" + mac + ") connected to living"},
+		{"cable sin sufijo", map[string]string{"mac": mac, "where": "living", "band": "cable"}, mac + " connected to living"},
+		{"banda y señal", map[string]string{"mac": mac, "where": "living", "band": "5 GHz", "signal": "-60"}, mac + " connected to living · 5 GHz · -60 dBm"},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			if got := unknownDeviceDescription(c.vars); got != c.want {
+				t.Fatalf("descripción: %q, esperaba %q", got, c.want)
+			}
+		})
+	}
+}
+
 // Issue #234: un dispositivo conocido cuyo lease DHCP tarda un par de ticks
 // en resolverse tras reconectar NO dispara la alerta de desconocido.
 func TestLiveTrackUnknownDevicesGraciaConocido(t *testing.T) {
@@ -575,5 +778,79 @@ func TestUnknownDeviceHasEvidence(t *testing.T) {
 		if got := unknownDeviceHasEvidence(c.d); got != c.want {
 			t.Errorf("%s: got %v, want %v", c.name, got, c.want)
 		}
+	}
+}
+
+// Un cliente que ya tuvo nombre (device_seen) pero cuyo lease actual no trae
+// hostname no es desconocido: trackUnknownDevices corre antes de restaurar
+// los nombres retenidos y debe consultarlos él mismo.
+func TestLiveTrackUnknownDevicesRetainedName(t *testing.T) {
+	d := openLiveTestDB(t)
+	// Solo un nombre retenido que sirve cuenta: una fila sin nombre o con una MAC
+	// por nombre no hace conocido al cliente.
+	retained := map[string]string{
+		unknownTestMAC:      "phone",
+		"AA:BB:CC:DD:EE:01": "",
+		"AA:BB:CC:DD:EE:02": "AA:BB:CC:DD:EE:02",
+	}
+	for mac, name := range retained {
+		if _, err := d.Exec(`INSERT INTO device_seen (mac, first_seen, last_seen, name) VALUES (?, 1, 1, ?)`, mac, name); err != nil {
+			t.Fatalf("seed: %v", err)
+		}
+	}
+	const stranger = "AA:BB:CC:DD:EE:03" // sin fila en device_seen
+	l := liveTestLive()
+	l.db = d
+	// Un router por cliente: el motor deduplica por categoría, título y router.
+	var devices []Device
+	for i, mac := range []string{unknownTestMAC, "AA:BB:CC:DD:EE:01", "AA:BB:CC:DD:EE:02", stranger} {
+		devices = append(devices, Device{MAC: macaddr.MustParse(mac), Name: mac, RouterID: fmt.Sprintf("r%d", i), Online: true, Band: "5 GHz", IP: "192.0.2.10"})
+	}
+	tickUnknownGrace(l, devices)
+	alerted := map[string]bool{}
+	for _, ev := range l.engine.List() {
+		alerted[ev.Vars["mac"]] = true
+	}
+	want := map[string]bool{"AA:BB:CC:DD:EE:01": true, "AA:BB:CC:DD:EE:02": true, stranger: true}
+	if !maps.Equal(alerted, want) {
+		t.Fatalf("alertaron %v, esperaba %v (todas salvo la de nombre retenido)", alerted, want)
+	}
+}
+
+// Con la alerta abierta, el cliente vuelve SIN nombre vivo pero device_seen ya
+// le guarda uno (p. ej. una alerta de antes de este cambio): la alerta lo recibe.
+func TestLiveUnknownDeviceAmendFromRetainedName(t *testing.T) {
+	d := openLiveTestDB(t)
+	l := liveTestLive()
+	l.db = d
+	unknown := testClient("", "192.0.2.10")
+	fireUnknownAlert(t, l, unknown)
+	if _, err := d.Exec(`INSERT INTO device_seen (mac, first_seen, last_seen, name) VALUES (?, 1, 1, 'phone')`, unknownTestMAC); err != nil {
+		t.Fatalf("seed: %v", err)
+	}
+	l.trackUnknownDevices([]Device{unknown}, nil)
+	if got := l.engine.List()[0].Vars["name"]; got != "phone" {
+		t.Fatalf("nombre: %q, esperaba %q", got, "phone")
+	}
+}
+
+// Una alerta guardada antes de existir "where" (solo "router") recibe "where"
+// al enmendarse, para que la app use la variante con nombre.
+func TestLiveUnknownDeviceAmendLegacyWhere(t *testing.T) {
+	l := liveTestLive()
+	l.engine.Emit(AlertEvent{
+		ID: "alert-unknown-legacy", Category: alerts.CatClients, Severity: "warn",
+		Title: "Unknown device", Type: alerts.HintUnknownDevice,
+		Description: unknownTestMAC + " connected to living",
+		Vars:        map[string]string{"mac": unknownTestMAC, "router": "living"},
+	})
+	l.unknownAlerted[macaddr.MustParse(unknownTestMAC)] = true
+	l.trackUnknownDevices([]Device{testClient("phone", "")}, nil)
+	got := l.engine.List()[0]
+	if got.Vars["where"] != "living" || got.Vars["name"] != "phone" {
+		t.Fatalf("vars: %+v, esperaba where y name", got.Vars)
+	}
+	if want := "phone (" + unknownTestMAC + ") connected to living · 5 GHz"; got.Description != want {
+		t.Fatalf("descripción %q, esperaba %q", got.Description, want)
 	}
 }

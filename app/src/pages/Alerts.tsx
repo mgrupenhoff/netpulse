@@ -209,15 +209,19 @@ function ContextPanel({
   const c = ev.context
   const PeerIcon = c?.wg ? PEER_ICONS[c.wg.peerType] : null
   // Unknown device: the point of the alert is finding the thing, so the
-  // panel lists where it is (IP, the box it hangs off, the port) and links
-  // to it in the client list. The server only sends the facts it has.
+  // panel lists what identifies it and where it is, and links to it in the
+  // client list. The server only sends the facts it has.
   const v = ev.type === 'unknown-device' ? (ev.vars ?? {}) : {}
   const locate: { label: string; value: string }[] = []
+  if (v.name) locate.push({ label: t('alerts.name'), value: v.name })
   if (v.ip) locate.push({ label: 'IP', value: v.ip })
   if (v.mac) locate.push({ label: 'MAC', value: v.mac })
   if (v.where) locate.push({ label: t('alerts.connectedTo'), value: v.where })
   if (v.port) locate.push({ label: t('alerts.port'), value: v.port })
   if (v.band) locate.push({ label: t('devices.colBand'), value: v.band })
+  if (v.ssid) locate.push({ label: t('alerts.ssid'), value: v.ssid })
+  if (v.signal) locate.push({ label: t('devices.colSignal'), value: `${v.signal} dBm` })
+  if (v.randomMac === 'true') locate.push({ label: t('alerts.privateMac'), value: t('alerts.privateMacYes') })
   return (
     <div className="space-y-3 rounded-xl border border-border bg-elevated/60 p-4">
       {c?.spark && <ThresholdSpark spark={c.spark} animateIn={animateIn} />}

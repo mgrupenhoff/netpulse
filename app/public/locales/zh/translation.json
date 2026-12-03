@@ -1163,6 +1163,10 @@
     "findDevice": "查找此设备",
     "identifyDevice": "识别此设备",
     "connectedTo": "连接至",
+    "name": "名称",
+    "ssid": "SSID",
+    "privateMac": "私有 MAC",
+    "privateMacYes": "是",
     "port": "端口",
     "wgPeerCaption": "WireGuard 对端 · wg0",
     "reason": {
@@ -1350,7 +1354,9 @@
       "unknown-device": {
         "title": "未知设备",
         "description": "{{mac}} 连接到 {{router}}",
-        "descriptionWhere": "{{mac}} · {{ip}} 连接到 {{where}}"
+        "descriptionWhere": "{{mac}} · {{ip}} 连接到 {{where}}",
+        "descriptionNamed": "{{name}} ({{mac}}) · {{ip}} 连接到 {{where}}",
+        "descriptionNamedNoIp": "{{name}} ({{mac}}) 连接到 {{where}}"
       },
       "new-client": {
         "title": "新客户端：{{name}}",
