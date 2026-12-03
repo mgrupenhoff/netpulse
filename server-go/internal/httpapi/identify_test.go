@@ -5,6 +5,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"reflect"
 	"testing"
 	"time"
 
@@ -229,6 +230,24 @@ func TestHandleIdentifyLive(t *testing.T) {
 	}
 	if m, ok := gotByMAC[ghostMAC]; !ok || m.Name != "Speaker" || m.NameSource != "known_mac" || m.Matched != 2 {
 		t.Fatalf("faltó el respaldo en known_macs para el compañero fantasma: %+v", body.Overlap.Matches)
+	}
+
+	// ?sections=presence (detalle del dispositivo): la misma presencia, con el
+	// historial de la MAC anterior, y sin calcular solapes.
+	resp = deviceReq(t, "GET", ts.Server.URL, "/api/devices/"+newMAC+"/identify?sections=presence", ts.cookie, "")
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("sections=presence devolvió %d, esperaba 200", resp.StatusCode)
+	}
+	var presenceOnly identifyBody
+	if err := json.NewDecoder(resp.Body).Decode(&presenceOnly); err != nil {
+		t.Fatalf("decodificar respuesta sections=presence: %v", err)
+	}
+	if !reflect.DeepEqual(presenceOnly.Presence, body.Presence) {
+		t.Fatalf("sections=presence cambió la presencia:\n%+v\nesperaba\n%+v", presenceOnly.Presence, body.Presence)
+	}
+	if presenceOnly.Overlap.Status != identify.StatusSkipped || len(presenceOnly.Overlap.Matches) != 0 {
+		t.Fatalf("sections=presence no debería calcular solapes: %+v", presenceOnly.Overlap)
 	}
 }
 

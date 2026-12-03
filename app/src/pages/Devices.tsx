@@ -32,6 +32,7 @@ import { useNetPulse } from '@/data/DataProvider'
 import { useDashboard } from '@/hooks/useDashboard'
 import { useWeakSignalDbm } from '@/hooks/useWeakSignalDbm'
 import { DeviceDNSPanel } from '@/components/DeviceDNSPanel'
+import { DevicePresencePanel } from '@/components/DevicePresencePanel'
 import { DeviceTrafficPanel } from '@/components/DeviceTrafficPanel'
 import { DeviceFacetPanel } from '@/components/DeviceFacetPanel'
 import { DeviceEditSheet } from '@/components/DeviceEditSheet'
@@ -1011,6 +1012,7 @@ function DeviceDetail({
       <div className="absolute top-4 right-5 hidden gap-2 md:flex">{actions}</div>
     </div>
     {!isDemo && device.facet && <DeviceFacetPanel facet={device.facet} />}
+    {!isDemo && <DevicePresencePanel device={device} />}
     {!isDemo && <DeviceTrafficPanel mac={device.mac} />}
     {!isDemo && <DeviceDNSPanel mac={device.mac} />}
     </div>

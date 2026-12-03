@@ -27,6 +27,8 @@ type identifyResponse struct {
 
 // handleDeviceIdentify devuelve las tres secciones de evidencia para ayudar a
 // identificar un cliente desconocido. Cada sección lleva su propio status.
+// Con ?sections=presence (el detalle de cualquier cliente) no calcula los
+// solapes, la parte cara: overlap vuelve como skipped.
 func (s *server) handleDeviceIdentify(w http.ResponseWriter, r *http.Request) {
 	mac := macaddr.Normalize(r.PathValue("mac"))
 	if mac == "" {
@@ -108,7 +110,10 @@ func (s *server) handleDeviceIdentify(w http.ResponseWriter, r *http.Request) {
 	if earlierMAC != "" {
 		exclude[earlierMAC] = true
 	}
-	overlap := identify.LoadOverlap(ctx, s.db.DB, presence.Away, links, exclude, snap.names, nowMs)
+	overlap := identify.Overlap{Status: identify.StatusSkipped, Matches: []identify.OverlapMatch{}}
+	if r.URL.Query().Get("sections") != "presence" {
+		overlap = identify.LoadOverlap(ctx, s.db.DB, presence.Away, links, exclude, snap.names, nowMs)
+	}
 
 	// La tira del diálogo cubre 7 días; las ausencias usadas en overlap pueden
 	// venir de hasta OverlapWindow (14 días).

@@ -87,7 +87,13 @@ interface SettledEvidence {
 
 // Carga bajo demanda la evidencia de GET /api/devices/{mac}/identify. En demo
 // local (sin backend) devuelve la muestra sintética sin lanzar peticiones.
-export function useIdentifyEvidence(mac: string | null, isDemo: boolean): IdentifyEvidenceState {
+// sections 'presence' (detalle del dispositivo) pide solo lo necesario para la
+// presencia: el servidor no calcula los solapes.
+export function useIdentifyEvidence(
+  mac: string | null,
+  isDemo: boolean,
+  sections?: 'presence',
+): IdentifyEvidenceState {
   const demoData = useMemo(() => (mac && isDemo ? demoEvidence(mac) : null), [mac, isDemo])
   const [settled, setSettled] = useState<SettledEvidence>({ mac: null, data: null, error: false })
 
@@ -98,7 +104,8 @@ export function useIdentifyEvidence(mac: string | null, isDemo: boolean): Identi
     }
     let cancelled = false
     setSettled((prev) => (prev.mac === null ? prev : { mac: null, data: null, error: false }))
-    fetchJson<IdentifyEvidence>(`/api/devices/${encodeURIComponent(mac)}/identify`)
+    const query = sections ? `?sections=${sections}` : ''
+    fetchJson<IdentifyEvidence>(`/api/devices/${encodeURIComponent(mac)}/identify${query}`)
       .then((res) => {
         if (cancelled) return
         if (res.ok) {
@@ -116,7 +123,7 @@ export function useIdentifyEvidence(mac: string | null, isDemo: boolean): Identi
     return () => {
       cancelled = true
     }
-  }, [mac, isDemo])
+  }, [mac, isDemo, sections])
 
   if (!mac) return { data: null, loading: false, error: false }
   if (isDemo) return { data: demoData, loading: false, error: false }
