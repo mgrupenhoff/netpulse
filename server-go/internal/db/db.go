@@ -139,6 +139,8 @@ CREATE TABLE IF NOT EXISTS device_seen (
   first_seen INTEGER NOT NULL,
   last_seen  INTEGER NOT NULL
 );
+-- Ventana de last_seen para buscar la MAC anterior en /identify.
+CREATE INDEX IF NOT EXISTS idx_device_seen_last_seen ON device_seen(last_seen);
 -- #1278: lápidas de clientes borrados a mano. Sin esto, cualquier fuente
 -- que vuelva a reportar la MAC online (una entrada cacheada del AP, un
 -- colector) la re-alta y el borrado "no funciona".
@@ -225,6 +227,8 @@ CREATE TABLE IF NOT EXISTS roam_events (
 CREATE UNIQUE INDEX IF NOT EXISTS idx_roam_events_dedup ON roam_events(content_hash);
 CREATE INDEX IF NOT EXISTS idx_roam_events_ts ON roam_events(ts_ms DESC);
 CREATE INDEX IF NOT EXISTS idx_roam_events_router_ts ON roam_events(router_id, ts_ms DESC);
+-- Consulta de eventos de roaming por MAC en /presence y /identify.
+CREATE INDEX IF NOT EXISTS idx_roam_events_mac_ts ON roam_events(mac, ts_ms DESC);
 
 -- device_events: transiciones offline/online detectadas por el poller (issue #184).
 -- Generados por el adapter Live en el ciclo de buildDevices; consultables por API.
@@ -239,6 +243,8 @@ CREATE TABLE IF NOT EXISTS device_events (
 );
 CREATE INDEX IF NOT EXISTS idx_device_events_ts ON device_events(ts_ms DESC);
 CREATE INDEX IF NOT EXISTS idx_device_events_mac_ts ON device_events(mac, ts_ms DESC);
+-- Salidas y vueltas simultáneas por estado y ventana temporal en /identify.
+CREATE INDEX IF NOT EXISTS idx_device_events_state_ts_mac ON device_events(state, ts_ms, mac);
 
 -- Overrides manuales de topología (issue #142, Fase A): capa 2 sobre el
 -- autodiscover. El builder los aplica DESPUÉS de inferTopology.
