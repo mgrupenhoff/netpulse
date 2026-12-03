@@ -58,6 +58,10 @@
     "findDevice": "Find this device",
     "identifyDevice": "Identify this device",
     "connectedTo": "Connected to",
+    "name": "Name",
+    "ssid": "SSID",
+    "privateMac": "Private MAC",
+    "privateMacYes": "Yes",
     "port": "Port",
     "wgPeerCaption": "WireGuard peer · wg0",
     "reason": {
@@ -245,7 +249,9 @@
       "unknown-device": {
         "title": "Unknown device",
         "description": "{{mac}} connected to {{router}}",
-        "descriptionWhere": "{{mac}} · {{ip}} connected to {{where}}"
+        "descriptionWhere": "{{mac}} · {{ip}} connected to {{where}}",
+        "descriptionNamed": "{{name}} ({{mac}}) · {{ip}} connected to {{where}}",
+        "descriptionNamedNoIp": "{{name}} ({{mac}}) connected to {{where}}"
       },
       "new-client": {
         "title": "New client: {{name}}",

@@ -2749,14 +2749,18 @@ func (l *Live) trackUnknownDevices(devices []Device, dists []DistributionNode) {
 			continue
 		}
 		nowOnline[d.MAC] = true
-		if trusted[d.MAC] {
-			delete(l.unknownGrace, d.MAC)
-			delete(l.unverifiedSince, d.MAC)
-			continue
+		// Un cliente es conocido si es de confianza (known_macs, issue #196),
+		// si tiene nombre vivo (lease resuelto, issue #234) o si device_seen
+		// retiene uno: este rastreo corre ANTES de applyDeviceSeen, así que un
+		// cliente ya nombrado cuyo lease actual no trae hostname llega aquí
+		// con Name == MAC. Conocido: nunca alerta, se resetea su gracia y su
+		// alerta abierta, si la hay, recibe el nombre.
+		name := d.Name
+		if name == d.MAC {
+			name = l.retainedName(d.MAC)
 		}
-		// issue #234: con hostname (lease resuelto) el dispositivo es
-		// conocido; se resetea su gracia y nunca alerta.
-		if d.Name != d.MAC {
+		if trusted[d.MAC] || name != "" {
+			l.amendUnknownDevice(d, name)
 			delete(l.unknownGrace, d.MAC)
 			delete(l.unverifiedSince, d.MAC)
 			continue
@@ -3044,35 +3048,14 @@ func (l *Live) routerDisplayName(id string) string {
 // pass and the Proxmox/UniFi seals, so AttachTo is already resolved.
 func (l *Live) emitUnknownDevice(d Device, devices []Device, dists []DistributionNode) {
 	where, port := l.deviceLocation(d, devices, dists)
-	vars := map[string]string{
-		"mac":    d.MAC,
-		"router": l.routerDisplayName(d.RouterID),
-		"where":  where,
-	}
-	// Only the facts we actually have: the app renders one row per var and an
-	// empty one would read as "we know this and it is blank".
-	if d.IP != "" {
-		vars["ip"] = d.IP
-	}
+	vars := unknownDeviceFacts(d)
+	vars["mac"] = d.MAC
+	vars["router"] = l.routerDisplayName(d.RouterID)
+	vars["where"] = where
 	if port != "" {
 		vars["port"] = port
 	}
-	if d.Band != "" && d.Band != "—" {
-		vars["band"] = d.Band
-	}
-	if d.SignalDbm != nil {
-		vars["signal"] = fmt.Sprintf("%d", *d.SignalDbm)
-	}
-	desc := fmt.Sprintf("%s connected to %s", d.MAC, where)
-	if d.IP != "" {
-		desc = fmt.Sprintf("%s · %s connected to %s", d.MAC, d.IP, where)
-	}
-	if d.Band != "" && d.Band != "cable" {
-		desc += " · " + d.Band
-	}
-	if d.SignalDbm != nil {
-		desc += fmt.Sprintf(" · %d dBm", *d.SignalDbm)
-	}
+	desc := unknownDeviceDescription(vars)
 	l.engine.Emit(AlertEvent{
 		ID:       fmt.Sprintf("alert-unknown-%s-%d", d.MAC, time.Now().UnixMilli()),
 		Category: alerts.CatClients, Urgent: true,
@@ -3084,6 +3067,102 @@ func (l *Live) emitUnknownDevice(d Device, devices []Device, dists []Distributio
 		Vars:        vars,
 		Time:        "just now", RouterID: d.RouterID,
 	})
+}
+
+// unknownDeviceFacts: los datos de d que la alerta de desconocido lleva en
+// vars (ip, ssid, randomMac, band, signal), solo los que se conocen: la app
+// pinta una fila por var y una vacía diría "lo sabemos y está en blanco".
+func unknownDeviceFacts(d Device) map[string]string {
+	facts := map[string]string{}
+	if d.IP != "" {
+		facts["ip"] = d.IP
+	}
+	if d.SSID != "" {
+		facts["ssid"] = d.SSID
+	}
+	if d.RandomMAC {
+		facts["randomMac"] = "true"
+	}
+	if d.Band != "" && d.Band != "—" {
+		facts["band"] = d.Band
+	}
+	if d.SignalDbm != nil {
+		facts["signal"] = fmt.Sprintf("%d", *d.SignalDbm)
+	}
+	return facts
+}
+
+// unknownDeviceDescription construye el texto de la alerta a partir de sus
+// vars (mac y where, más name, ip, band y signal si los hay). ssid y randomMac
+// no entran: solo se muestran en el panel.
+func unknownDeviceDescription(vars map[string]string) string {
+	who := vars["mac"]
+	if name := vars["name"]; name != "" {
+		who = fmt.Sprintf("%s (%s)", name, who)
+	}
+	if ip := vars["ip"]; ip != "" {
+		who += " · " + ip
+	}
+	desc := who + " connected to " + vars["where"]
+	if band := vars["band"]; band != "" && band != "cable" {
+		desc += " · " + band
+	}
+	if signal := vars["signal"]; signal != "" {
+		desc += " · " + signal + " dBm"
+	}
+	return desc
+}
+
+// isUsableName dice si name sirve para nombrar al cliente: ni vacío ni una MAC.
+// Un nombre generado (android-1a2b3c) sirve, aunque peor que uno elegido.
+func isUsableName(name string) bool {
+	return name != "" && !isMACLike(name)
+}
+
+// amendUnknownDevice pone name en la alerta abierta de "dispositivo
+// desconocido" de d.MAC (name viene del lease, de otra fuente, del alias que
+// escribe "Identificar dispositivo" o de device_seen) y le rellena los datos
+// que le faltaban sin pisar los que ya trae. Se busca por vars (no por ID en
+// memoria) para sobrevivir a reinicios: la alerta se recarga de alert_log.
+// Debe llamarse con l.mu tomado.
+func (l *Live) amendUnknownDevice(d Device, name string) {
+	if l.engine == nil || !l.unknownAlerted[d.MAC] || !isUsableName(name) {
+		return
+	}
+	l.engine.AmendWhere(
+		func(ev AlertEvent) bool {
+			return ev.Type == alerts.HintUnknownDevice && ev.Vars["mac"] == d.MAC
+		},
+		func(vars map[string]string) string {
+			// Un nombre elegido no se sustituye por uno generado (android-1a2b3c).
+			if cur := vars["name"]; cur == "" || isGeneratedDeviceName(cur) || !isGeneratedDeviceName(name) {
+				vars["name"] = name
+			}
+			for k, v := range unknownDeviceFacts(d) {
+				if vars[k] == "" {
+					vars[k] = v
+				}
+			}
+			// Las alertas guardadas antes de existir "where" solo llevan "router".
+			if vars["where"] == "" && vars["router"] != "" {
+				vars["where"] = vars["router"]
+			}
+			return unknownDeviceDescription(vars)
+		})
+}
+
+// retainedName devuelve el nombre que device_seen guarda para mac si sirve
+// (isUsableName; uno generado también: ya se vio con nombre), o vacío. Consulta puntual por clave primaria: solo se llama para clientes
+// online sin nombre vivo. Debe llamarse con l.mu tomado.
+func (l *Live) retainedName(mac string) string {
+	if l.db == nil {
+		return ""
+	}
+	var name string
+	if err := l.db.QueryRow("SELECT name FROM device_seen WHERE mac = ?", mac).Scan(&name); err != nil || !isUsableName(name) {
+		return ""
+	}
+	return name
 }
 
 // DismissUnknownDevice implementa Snapshotter (#772): marca la MAC como ya
