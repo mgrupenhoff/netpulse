@@ -633,7 +633,7 @@
       "errorName": "请输入一个名称来识别它（或保持设备匿名）。",
       "banner_one": "{{count}} 台已连接设备未识别",
       "banner_other": "{{count}} 台已连接设备未识别",
-      "bannerAction": "识别",
+      "action": "识别",
       "evidence": {
         "privateMac": "私有 MAC",
         "loadError": "无法加载证据。",

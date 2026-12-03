@@ -739,7 +739,7 @@
       "errorName": "Pon un nombre para identificarlo (o deja el dispositivo como anónimo).",
       "banner_one": "{{count}} dispositivo conectado sin identificar",
       "banner_other": "{{count}} dispositivos conectados sin identificar",
-      "bannerAction": "Identificar",
+      "action": "Identificar",
       "evidence": {
         "privateMac": "MAC privada",
         "loadError": "No se pudo cargar la evidencia.",
