@@ -210,38 +210,12 @@ func (s *server) newIdentifySnapshot(ctx context.Context, nowMs int64) *identify
 			return "", "", false
 		}
 		fallbackQueries++
-		name, source, ok := s.lookupNameFallback(ctx, m)
+		name, source, ok := identify.LoadStoredName(ctx, s.db.DB, m)
 		fallbackCache[m] = cachedName{name: name, source: source, ok: ok}
 		return name, source, ok
 	}
 
 	return snap
-}
-
-// lookupNameFallback resuelve el nombre de una MAC ausente del snapshot en una
-// sola consulta por clave primaria (device_overrides > known_macs > device_seen).
-func (s *server) lookupNameFallback(ctx context.Context, mac string) (string, string, bool) {
-	var overrideName, knownName, seenName, seenSource string
-	err := s.db.QueryRowContext(ctx, `SELECT
-		COALESCE((SELECT name FROM device_overrides WHERE mac = ?), ''),
-		COALESCE((SELECT name FROM known_macs WHERE mac = ?), ''),
-		COALESCE((SELECT name FROM device_seen WHERE mac = ?), ''),
-		COALESCE((SELECT name_source FROM device_seen WHERE mac = ?), '')`,
-		mac, mac, mac, mac,
-	).Scan(&overrideName, &knownName, &seenName, &seenSource)
-	if err != nil {
-		return "", "", false
-	}
-	if overrideName != "" && macaddr.Normalize(overrideName) != mac {
-		return overrideName, "manual", true
-	}
-	if knownName != "" && macaddr.Normalize(knownName) != mac {
-		return knownName, "known_mac", true
-	}
-	if seenName != "" && macaddr.Normalize(seenName) != mac {
-		return seenName, seenSource, true
-	}
-	return "", "", false
 }
 
 func (s *server) lookupFirstSeenMs(ctx context.Context, mac string) int64 {

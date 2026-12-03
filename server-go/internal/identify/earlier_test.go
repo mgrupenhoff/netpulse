@@ -3,6 +3,7 @@ package identify
 import (
 	"context"
 	"database/sql"
+	"fmt"
 	"testing"
 	"time"
 
@@ -260,5 +261,49 @@ func TestLinkSet(t *testing.T) {
 	}
 	if len(aliases) != 2 || aliases[0] != "02:00:00:00:00:02" || aliases[1] != "02:00:00:00:00:03" {
 		t.Fatalf("alias inesperadas: %v", aliases)
+	}
+}
+
+// Justo tras una rotación en un AP con mucho movimiento, varias MACs privadas
+// online pueden tener un last_seen más cercano que la anterior real. No son
+// candidatas y no deben agotar el cupo de EarlierAmbiguousAt antes de llegar
+// a ella.
+func TestLoadEarlierSkipsOnlineBeforeStopping(t *testing.T) {
+	sqldb := openIdentifyDB(t)
+	ctx := context.Background()
+
+	const (
+		oldMAC = "02:00:00:00:00:10"
+		newMAC = "02:00:00:00:00:11"
+	)
+	base := time.Date(2026, 12, 1, 12, 0, 0, 0, time.UTC).UnixMilli()
+	firstOld := base - (10 * 24 * time.Hour).Milliseconds()
+	mustExec := func(q string, args ...any) {
+		t.Helper()
+		if _, err := sqldb.Exec(q, args...); err != nil {
+			t.Fatalf("%s: %v", q, err)
+		}
+	}
+	mustExec(`INSERT INTO device_seen (mac, first_seen, last_seen) VALUES (?, ?, ?), (?, ?, ?)`,
+		oldMAC, firstOld, base+60_000, newMAC, base, base+60_000)
+	mustExec(`INSERT INTO device_events (ts_ms, mac, router_id, state) VALUES (?, ?, ?, ?), (?, ?, ?, ?)`,
+		base+60_000, oldMAC, "ap-1", deviceevents.StateOffline,
+		base, newMAC, "ap-1", deviceevents.StateOnline)
+
+	busy := map[string]bool{}
+	for i := range EarlierAmbiguousAt {
+		mac := fmt.Sprintf("02:00:00:00:00:%02X", 0x20+i)
+		busy[mac] = true
+		mustExec(`INSERT INTO device_seen (mac, first_seen, last_seen) VALUES (?, ?, ?)`, mac, firstOld, base)
+		mustExec(`INSERT INTO device_events (ts_ms, mac, router_id, state) VALUES (?, ?, ?, ?)`,
+			firstOld, mac, "ap-1", deviceevents.StateOnline)
+	}
+
+	got, err := LoadEarlier(ctx, sqldb, newMAC, nil, func(m string) bool { return busy[m] })
+	if err != nil {
+		t.Fatalf("LoadEarlier: %v", err)
+	}
+	if got.Status != StatusOK || len(got.Candidates) != 1 || got.Candidates[0].MAC != oldMAC {
+		t.Fatalf("esperaba la anterior %s pese a las MACs online más cercanas, obtuve %+v", oldMAC, got)
 	}
 }

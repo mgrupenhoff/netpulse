@@ -206,13 +206,14 @@ func LoadEarlier(ctx context.Context, db *sql.DB, target string, links map[strin
 		linkedSet[a] = true
 	}
 
-	// Solo acotamos las consultas de router: omitimos MACs no privadas y
+	// Solo acotamos las consultas de router: omitimos MACs no privadas u
+	// online (nunca serán candidatas, y no deben agotar el cupo de parada) y
 	// paramos al encontrar EarlierAmbiguousAt no enlazadas en el mismo router;
 	// toda la decisión queda en MatchEarlier.
 	enriched := make([]Seen, 0, len(windowRows))
 	matchedUnlinked := 0
 	for _, row := range windowRows {
-		if !macaddr.IsLocallyAdministered(row.MAC) {
+		if !macaddr.IsLocallyAdministered(row.MAC) || (online != nil && online(row.MAC)) {
 			continue
 		}
 		lastRouter, err := lastRouterFor(ctx, db, row.MAC)

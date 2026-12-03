@@ -21,7 +21,10 @@ export interface OnboardingIntakeProps {
 
 // Alta guiada de un dispositivo desconocido (#772): muestra la evidencia de
 // identificación (MAC anterior, presencia, ausencias compartidas) y guarda
-// nombre (known_macs), icono (device_overrides) y reserva DHCP opcional (#754).
+// nombre (known_macs, que además silencia la alerta first-seen), icono
+// (device_overrides) y reserva DHCP opcional (mismo endpoint y plan dry-run
+// que DeviceEditSheet, #754). "Dejar como anónimo" llama a
+// /api/onboarding/dismiss: silencia sin nombrar.
 export function OnboardingIntake({ open, device, isDemo, knownNameOf, onClose, onSaved }: OnboardingIntakeProps) {
   const { t } = useTranslation()
   const [name, setName] = useState('')
@@ -93,6 +96,7 @@ export function OnboardingIntake({ open, device, isDemo, knownNameOf, onClose, o
           body: JSON.stringify({ icon }),
         })
       }
+      // 3) Reserva DHCP opcional, con plan dry-run (#754) si aplica.
       if (reserve && ip) {
         const path = `/api/devices/${encodeURIComponent(device.mac)}/reservation`
         const planned = await fetchJson<{ host?: string; apply?: string[]; rollback?: string[] }>(`${path}?dry_run=1`, {
@@ -103,7 +107,7 @@ export function OnboardingIntake({ open, device, isDemo, knownNameOf, onClose, o
         if (planned.ok && planned.data) {
           setPlan({ host: planned.data.host ?? '', apply: planned.data.apply ?? [], rollback: planned.data.rollback ?? [] })
           setPlanRun(() => async () => { await applyReservation() })
-          return
+          return // el plan se confirma en el panel; onSaved va tras planRun
         }
         if (!(await applyReservation())) {
           setError(t('devices.onboarding.reserveError'))

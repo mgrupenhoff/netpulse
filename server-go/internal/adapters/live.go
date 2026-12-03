@@ -3228,34 +3228,14 @@ func (l *Live) checkUnknownDeviceRotations(nowOnline map[string]bool) {
 			continue
 		}
 		prev := unlinked[0]
-		prevName := l.namedEarlierDevice(ctx, prev.MAC)
-		if prevName == "" {
+		// Solo un nombre real: uno generado (android-1a2b3c) no dice de quién es.
+		prevName, _, ok := identify.LoadStoredName(ctx, l.db.DB, prev.MAC)
+		if !ok || isGeneratedDeviceName(prevName) {
 			continue
 		}
 		l.amendUnknownDeviceRotation(mac, prev.MAC, prevName)
 		delete(l.rotationWatch, mac)
 	}
-}
-
-// namedEarlierDevice devuelve un nombre utilizable y no generado de mac
-// consultando device_overrides, known_macs y device_seen por clave primaria.
-func (l *Live) namedEarlierDevice(ctx context.Context, mac string) string {
-	var overrideName, knownName, seenName string
-	err := l.db.QueryRowContext(ctx, `SELECT
-		COALESCE((SELECT name FROM device_overrides WHERE mac = ?), ''),
-		COALESCE((SELECT name FROM known_macs WHERE mac = ?), ''),
-		COALESCE((SELECT name FROM device_seen WHERE mac = ?), '')`,
-		mac, mac, mac,
-	).Scan(&overrideName, &knownName, &seenName)
-	if err != nil {
-		return ""
-	}
-	for _, candidate := range []string{overrideName, knownName, seenName} {
-		if isUsableName(candidate) && !isGeneratedDeviceName(candidate) {
-			return candidate
-		}
-	}
-	return ""
 }
 
 // amendUnknownDeviceRotation añade previousMac y previousName a la alerta
