@@ -51,7 +51,7 @@ func (s *server) handleDeviceIdentify(w http.ResponseWriter, r *http.Request) {
 	}
 	canonical, aliases := identify.LinkSet(links, mac)
 
-	earlier, err := identify.LoadEarlier(ctx, s.db.DB, canonical, snap.online)
+	earlier, err := identify.LoadEarlier(ctx, s.db.DB, canonical, links, snap.online)
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, "db_error")
 		return
@@ -100,7 +100,7 @@ func (s *server) handleDeviceIdentify(w http.ResponseWriter, r *http.Request) {
 	if earlierMAC != "" {
 		exclude[earlierMAC] = true
 	}
-	overlap := identify.LoadOverlap(ctx, s.db.DB, presence.Away, exclude, snap.names, nowMs)
+	overlap := identify.LoadOverlap(ctx, s.db.DB, presence.Away, links, exclude, snap.names, nowMs)
 
 	// La tira del diálogo cubre 7 días; las ausencias usadas en overlap pueden
 	// venir de hasta OverlapWindow (14 días).
@@ -191,8 +191,7 @@ func (s *server) newIdentifySnapshot(ctx context.Context, nowMs int64) *identify
 	fallbackCache := map[string]cachedName{}
 	fallbackQueries := 0
 
-	snap.names = func(rawMAC string) (string, string, bool) {
-		m := macaddr.Normalize(rawMAC)
+	snap.names = func(m string) (string, string, bool) {
 		if m == "" {
 			return "", "", false
 		}

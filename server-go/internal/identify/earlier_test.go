@@ -195,7 +195,7 @@ func TestLoadEarlier(t *testing.T) {
 	offline := func(string) bool { return false }
 
 	t.Run("empareja usando device_events", func(t *testing.T) {
-		got, err := LoadEarlier(ctx, sqldb, newMAC, offline)
+		got, err := LoadEarlier(ctx, sqldb, newMAC, nil, offline)
 		if err != nil {
 			t.Fatalf("LoadEarlier: %v", err)
 		}
@@ -218,7 +218,7 @@ func TestLoadEarlier(t *testing.T) {
 			t.Fatalf("insertar device_attrib: %v", err)
 		}
 
-		got, err := LoadEarlier(ctx, sqldb, newMAC, offline)
+		got, err := LoadEarlier(ctx, sqldb, newMAC, nil, offline)
 		if err != nil {
 			t.Fatalf("LoadEarlier con device_attrib: %v", err)
 		}
@@ -234,7 +234,11 @@ func TestLoadEarlier(t *testing.T) {
 		); err != nil {
 			t.Fatalf("insertar device_links: %v", err)
 		}
-		got, err := LoadEarlier(ctx, sqldb, oldMAC, offline)
+		links, err := LoadLinks(ctx, sqldb)
+		if err != nil {
+			t.Fatalf("LoadLinks: %v", err)
+		}
+		got, err := LoadEarlier(ctx, sqldb, oldMAC, links, offline)
 		if err != nil {
 			t.Fatalf("LoadEarlier con alias: %v", err)
 		}

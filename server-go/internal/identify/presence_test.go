@@ -158,6 +158,22 @@ func TestUnionIntervals(t *testing.T) {
 			t.Fatalf("routers inesperados: %+v", got)
 		}
 	})
+
+	t.Run("solape entre routers distintos recorta el anterior", func(t *testing.T) {
+		got := UnionIntervals([][]deviceevents.Interval{
+			{{RouterID: "ap-1", StartMs: 1000, EndMs: p(3000)}},
+			{{RouterID: "ap-2", StartMs: 2000, EndMs: p(5000)}},
+		})
+		if len(got) != 2 {
+			t.Fatalf("esperaba 2 intervalos, obtuve %d: %+v", len(got), got)
+		}
+		if got[0].RouterID != "ap-1" || got[0].StartMs != 1000 || got[0].EndMs == nil || *got[0].EndMs != 2000 {
+			t.Fatalf("primer intervalo inesperado: %+v", got[0])
+		}
+		if got[1].RouterID != "ap-2" || got[1].StartMs != 2000 || got[1].EndMs == nil || *got[1].EndMs != 5000 {
+			t.Fatalf("segundo intervalo inesperado: %+v", got[1])
+		}
+	})
 }
 
 func TestLoadPresenceCombinesEarlierMAC(t *testing.T) {

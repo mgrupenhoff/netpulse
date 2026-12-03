@@ -89,82 +89,50 @@ func AwayStretches(events []deviceevents.Event, nowMs int64) []Stretch {
 
 // UnionIntervals combina intervalos de varias MACs en una línea temporal sin
 // solapes: funde intervalos solapados o contiguos del mismo router y recorta el
-// tramo anterior cuando dos routers distintos se solapan.
+// tramo anterior donde empieza el siguiente si cambia de router.
 func UnionIntervals(sets [][]deviceevents.Interval) []deviceevents.Interval {
-	queue := make([]deviceevents.Interval, 0)
+	all := make([]deviceevents.Interval, 0)
 	for _, set := range sets {
 		for _, iv := range set {
 			if iv.EndMs != nil && *iv.EndMs <= iv.StartMs {
 				continue
 			}
-			queue = append(queue, cloneInterval(iv))
+			all = append(all, cloneInterval(iv))
 		}
 	}
-	if len(queue) == 0 {
+	if len(all) == 0 {
 		return []deviceevents.Interval{}
 	}
-	sort.Slice(queue, func(i, j int) bool {
-		if queue[i].StartMs != queue[j].StartMs {
-			return queue[i].StartMs < queue[j].StartMs
-		}
-		return intervalEndLess(queue[i].EndMs, queue[j].EndMs)
+	sort.Slice(all, func(i, j int) bool {
+		return all[i].StartMs < all[j].StartMs
 	})
 
-	out := []deviceevents.Interval{}
-	for len(queue) > 0 {
-		cur := queue[0]
-		queue = queue[1:]
-		if len(out) == 0 {
-			out = append(out, cur)
-			continue
-		}
+	out := []deviceevents.Interval{all[0]}
+	for _, cur := range all[1:] {
 		last := &out[len(out)-1]
 		if last.EndMs != nil && cur.StartMs > *last.EndMs {
 			out = append(out, cur)
 			continue
 		}
-
-		sameRouter := last.RouterID == cur.RouterID || last.RouterID == "" || cur.RouterID == ""
-		if sameRouter {
+		if last.RouterID == cur.RouterID || last.RouterID == "" || cur.RouterID == "" {
 			if last.RouterID == "" {
 				last.RouterID = cur.RouterID
 			}
 			last.EndMs = maxEndMs(last.EndMs, cur.EndMs)
 			continue
 		}
-
 		// Routers distintos: si solo se tocan en el borde, se conservan aparte.
 		if last.EndMs != nil && cur.StartMs == *last.EndMs {
 			out = append(out, cur)
 			continue
 		}
-
-		// Solape real entre dos routers distintos.
-		prevRouter := last.RouterID
-		prevEnd := copyInt64Ptr(last.EndMs)
-
 		if cur.StartMs == last.StartMs {
-			if last.EndMs == nil {
-				continue
-			}
-			if cur.EndMs == nil || *cur.EndMs > *last.EndMs {
-				cur.StartMs = *last.EndMs
-				queue = insertIntervalSorted(queue, cur)
-			}
+			*last = cur
 			continue
 		}
-
 		cut := cur.StartMs
 		last.EndMs = &cut
 		out = append(out, cur)
-		if cur.EndMs != nil && (prevEnd == nil || *prevEnd > *cur.EndMs) {
-			tail := deviceevents.Interval{
-				RouterID: prevRouter,
-				StartMs:  *cur.EndMs,
-				EndMs:    prevEnd,
-			}
-			queue = insertIntervalSorted(queue, tail)
-		}
 	}
 	return out
 }
@@ -332,19 +300,16 @@ func capEarlierEventsAt(evs []deviceevents.Event, mac string, capMs int64) []dev
 }
 
 func cloneInterval(iv deviceevents.Interval) deviceevents.Interval {
+	var end *int64
+	if iv.EndMs != nil {
+		v := *iv.EndMs
+		end = &v
+	}
 	return deviceevents.Interval{
 		RouterID: iv.RouterID,
 		StartMs:  iv.StartMs,
-		EndMs:    copyInt64Ptr(iv.EndMs),
+		EndMs:    end,
 	}
-}
-
-func copyInt64Ptr(p *int64) *int64 {
-	if p == nil {
-		return nil
-	}
-	v := *p
-	return &v
 }
 
 func maxEndMs(a, b *int64) *int64 {
@@ -352,30 +317,7 @@ func maxEndMs(a, b *int64) *int64 {
 		return nil
 	}
 	if *a >= *b {
-		return copyInt64Ptr(a)
+		return a
 	}
-	return copyInt64Ptr(b)
-}
-
-func intervalEndLess(a, b *int64) bool {
-	if a == nil {
-		return false
-	}
-	if b == nil {
-		return true
-	}
-	return *a < *b
-}
-
-func insertIntervalSorted(queue []deviceevents.Interval, iv deviceevents.Interval) []deviceevents.Interval {
-	idx := sort.Search(len(queue), func(i int) bool {
-		if queue[i].StartMs != iv.StartMs {
-			return queue[i].StartMs > iv.StartMs
-		}
-		return intervalEndLess(iv.EndMs, queue[i].EndMs)
-	})
-	queue = append(queue, deviceevents.Interval{})
-	copy(queue[idx+1:], queue[idx:])
-	queue[idx] = iv
-	return queue
+	return b
 }

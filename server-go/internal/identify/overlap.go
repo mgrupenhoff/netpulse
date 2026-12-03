@@ -55,18 +55,6 @@ func ScoreOverlap(
 		return Overlap{Status: StatusInsufficient, Matches: []OverlapMatch{}}
 	}
 
-	excluded := make(map[string]bool, len(exclude))
-	for raw, skip := range exclude {
-		if !skip {
-			continue
-		}
-		if m := macaddr.Normalize(raw); m != "" {
-			excluded[m] = true
-		} else {
-			excluded[raw] = true
-		}
-	}
-
 	validIdx := make([]int, 0, len(stretches))
 	dropped := 0
 	for i := range stretches {
@@ -98,12 +86,8 @@ func ScoreOverlap(
 		}
 		day := localDayKey(stretches[idx].StartMs, loc)
 		seenInStretch := map[string]bool{}
-		for _, rawMAC := range near[idx] {
-			mac := macaddr.Normalize(rawMAC)
-			if mac == "" {
-				mac = rawMAC
-			}
-			if mac == "" || excluded[mac] || seenInStretch[mac] {
+		for _, mac := range near[idx] {
+			if mac == "" || exclude[mac] || seenInStretch[mac] {
 				continue
 			}
 			seenInStretch[mac] = true
@@ -194,8 +178,8 @@ func ScoreOverlap(
 }
 
 // LoadOverlap ejecuta las consultas de coincidencia de ausencias acotadas por
-// OverlapBudget y delega el ranking en ScoreOverlap.
-func LoadOverlap(ctx context.Context, db *sql.DB, stretches []Stretch, exclude map[string]bool, names NameLookup, nowMs int64) Overlap {
+// OverlapBudget, plegando candidatas con links, y delega el ranking en ScoreOverlap.
+func LoadOverlap(ctx context.Context, db *sql.DB, stretches []Stretch, links map[string]string, exclude map[string]bool, names NameLookup, nowMs int64) Overlap {
 	if ctx.Err() != nil {
 		return Overlap{Status: StatusSkipped, Matches: []OverlapMatch{}}
 	}
@@ -208,10 +192,6 @@ func LoadOverlap(ctx context.Context, db *sql.DB, stretches []Stretch, exclude m
 	budgetCtx, cancel := context.WithTimeout(ctx, OverlapBudget)
 	defer cancel()
 
-	links, err := LoadLinks(budgetCtx, db)
-	if err != nil {
-		return Overlap{Status: StatusSkipped, Matches: []OverlapMatch{}}
-	}
 	canonMembers := buildCanonMembers(links)
 
 	threshold, err := crowdThreshold(budgetCtx, db, nowMs)

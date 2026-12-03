@@ -193,7 +193,7 @@ func TestLoadOverlapBudget(t *testing.T) {
 	ctx, cancel := context.WithDeadline(context.Background(), time.Now().Add(-time.Second))
 	defer cancel()
 
-	got := LoadOverlap(ctx, sqldb, stretches, nil, nil, now)
+	got := LoadOverlap(ctx, sqldb, stretches, nil, nil, nil, now)
 	if got.Status != StatusSkipped {
 		t.Fatalf("con contexto caducado esperaba %q, obtuve %q", StatusSkipped, got.Status)
 	}
@@ -269,7 +269,7 @@ func TestLoadOverlap(t *testing.T) {
 	}
 	exclude := map[string]bool{targetMAC: true}
 
-	got := LoadOverlap(ctx, sqldb, stretches, exclude, names, now)
+	got := LoadOverlap(ctx, sqldb, stretches, nil, exclude, names, now)
 	if got.Status != StatusOK {
 		t.Fatalf("estado = %q, esperaba %q (%+v)", got.Status, StatusOK, got)
 	}

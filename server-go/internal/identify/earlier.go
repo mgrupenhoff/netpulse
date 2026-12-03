@@ -37,11 +37,10 @@ type Earlier struct {
 }
 
 // MatchEarlier decide si alguna fila de rows corresponde a la MAC privada que
-// precedió a target. Es pura: online indica si una MAC sigue conectada ahora y
-// linked indica si ya está enlazada al objetivo.
+// precedió a target. Es pura: espera MACs normalizadas; online indica si una
+// MAC sigue conectada ahora y linked indica si ya está enlazada al objetivo.
 func MatchEarlier(target Seen, rows []Seen, online func(string) bool, linked func(string) bool) Earlier {
-	targetMAC := macaddr.Normalize(target.MAC)
-	if !macaddr.IsLocallyAdministered(targetMAC) {
+	if !macaddr.IsLocallyAdministered(target.MAC) {
 		return Earlier{Status: StatusNotApplicable, Candidates: []EarlierCandidate{}}
 	}
 	if target.FirstRouter == "" {
@@ -56,8 +55,8 @@ func MatchEarlier(target Seen, rows []Seen, online func(string) bool, linked fun
 	unlinked := 0
 
 	for _, row := range rows {
-		mac := macaddr.Normalize(row.MAC)
-		if mac == "" || mac == targetMAC || seen[mac] {
+		mac := row.MAC
+		if mac == "" || mac == target.MAC || seen[mac] {
 			continue
 		}
 		if !macaddr.IsLocallyAdministered(mac) {
@@ -172,18 +171,10 @@ func resolveCanonical(links map[string]string, mac string) string {
 }
 
 // LoadEarlier busca en la base de datos la MAC privada que desapareció al
-// aparecer target: resuelve alias, lee la ventana de last_seen acotada por
-// EarlierProbeLimit, resuelve los routers y delega en MatchEarlier.
-func LoadEarlier(ctx context.Context, db *sql.DB, target string, online func(string) bool) (Earlier, error) {
-	targetMAC := macaddr.Normalize(target)
-	if targetMAC == "" {
-		return Earlier{Status: StatusNotApplicable, Candidates: []EarlierCandidate{}}, nil
-	}
-	links, err := LoadLinks(ctx, db)
-	if err != nil {
-		return Earlier{}, err
-	}
-	canonical, aliases := LinkSet(links, targetMAC)
+// aparecer target: resuelve alias con links, lee la ventana de last_seen
+// acotada por EarlierProbeLimit, resuelve los routers y delega en MatchEarlier.
+func LoadEarlier(ctx context.Context, db *sql.DB, target string, links map[string]string, online func(string) bool) (Earlier, error) {
+	canonical, aliases := LinkSet(links, target)
 	if !macaddr.IsLocallyAdministered(canonical) {
 		return Earlier{Status: StatusNotApplicable, Candidates: []EarlierCandidate{}}, nil
 	}
@@ -215,25 +206,23 @@ func LoadEarlier(ctx context.Context, db *sql.DB, target string, online func(str
 		linkedSet[a] = true
 	}
 
+	// Solo acotamos las consultas de router: omitimos MACs no privadas y
+	// paramos al encontrar EarlierAmbiguousAt no enlazadas en el mismo router;
+	// toda la decisión queda en MatchEarlier.
 	enriched := make([]Seen, 0, len(windowRows))
 	matchedUnlinked := 0
 	for _, row := range windowRows {
-		mac := macaddr.Normalize(row.MAC)
-		if mac == "" || mac == canonical || !macaddr.IsLocallyAdministered(mac) {
+		if !macaddr.IsLocallyAdministered(row.MAC) {
 			continue
 		}
-		if online != nil && online(mac) {
-			continue
-		}
-		lastRouter, err := lastRouterFor(ctx, db, mac)
+		lastRouter, err := lastRouterFor(ctx, db, row.MAC)
 		if err != nil {
 			return Earlier{}, err
 		}
-		row.MAC = mac
 		row.LastRouter = lastRouter
 		enriched = append(enriched, row)
 
-		if lastRouter == firstRouter && !linkedSet[mac] {
+		if lastRouter == firstRouter && !linkedSet[row.MAC] {
 			matchedUnlinked++
 			if matchedUnlinked >= EarlierAmbiguousAt {
 				break
@@ -306,7 +295,9 @@ func loadCandidateWindow(ctx context.Context, db *sql.DB, canonical string, firs
 		if err := rows.Scan(&s.MAC, &s.FirstSeenMs, &s.LastSeenMs); err != nil {
 			return nil, err
 		}
-		out = append(out, s)
+		if s.MAC = macaddr.Normalize(s.MAC); s.MAC != "" {
+			out = append(out, s)
+		}
 	}
 	if err := rows.Err(); err != nil {
 		return nil, err
