@@ -5,7 +5,10 @@ package httpapi_test
 
 import (
 	"net/http"
+	"sync"
 	"testing"
+
+	"github.com/gnacho/netpulse/server-go/internal/adapters"
 )
 
 // TestKnownMacsRoundtrip: GET vacío → PUT → GET lo devuelve → DELETE.
@@ -114,5 +117,41 @@ func TestKnownMacsInvalidInput(t *testing.T) {
 	res, _ = wanSpeedRequest(t, "DELETE", srv.URL, "/api/settings/known-macs/AA:BB:CC:DD:EE:FF", "", "")
 	if res.StatusCode != http.StatusUnauthorized {
 		t.Fatalf("DELETE sin auth: status %d, esperado 401", res.StatusCode)
+	}
+}
+
+type amendSpyAdapter struct {
+	adapters.Snapshotter
+	mu    sync.Mutex
+	calls []struct{ mac, name string }
+}
+
+func (a *amendSpyAdapter) AmendUnknownDeviceName(mac, name string) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	a.calls = append(a.calls, struct{ mac, name string }{mac: mac, name: name})
+}
+
+// TestKnownMacsPutAmendsUnknownDeviceAlert verifica que nombrar una MAC vía
+// PUT /api/settings/known-macs enmienda de inmediato su alerta abierta.
+func TestKnownMacsPutAmendsUnknownDeviceAlert(t *testing.T) {
+	spy := &amendSpyAdapter{}
+	srv := makeTestServerWithAdapter(t, false, func(base adapters.Snapshotter) adapters.Snapshotter {
+		spy.Snapshotter = base
+		return spy
+	})
+	_, cookie, _ := loginCookie(t, srv.URL, "admin", "test123456")
+
+	const mac = "02:00:00:00:00:55"
+	res, body := wanSpeedRequest(t, "PUT", srv.URL, "/api/settings/known-macs", cookie,
+		`{"mac":"`+mac+`","name":"Tablet"}`)
+	if res.StatusCode != http.StatusOK {
+		t.Fatalf("PUT: status %d, esperado 200 (%v)", res.StatusCode, body)
+	}
+
+	spy.mu.Lock()
+	defer spy.mu.Unlock()
+	if len(spy.calls) != 1 || spy.calls[0].mac != mac || spy.calls[0].name != "Tablet" {
+		t.Fatalf("llamadas a AmendUnknownDeviceName = %+v, esperaba [{%s Tablet}]", spy.calls, mac)
 	}
 }
