@@ -1,6 +1,7 @@
 package adapters
 
 import (
+	"reflect"
 	"testing"
 
 	"github.com/gnacho/netpulse/server-go/internal/db"
@@ -13,6 +14,7 @@ func testLivePresence(t *testing.T) *Live {
 	return &Live{
 		db:                   d,
 		devicePresence:       map[string]bool{},
+		presenceAP:           map[string]string{},
 		presenceMisses:       map[string]int{},
 		presenceOfflineAfter: 3,
 	}
@@ -180,5 +182,65 @@ func TestMaintenancePurgaDeviceAttrib(t *testing.T) {
 	}
 	if n != 1 {
 		t.Fatalf("device_attrib tras maintenance: %d filas, esperaba 1 (solo la reciente)", n)
+	}
+}
+
+// eventRouters devuelve "estado@router" de cada device_event en orden.
+func eventRouters(t *testing.T, l *Live) []string {
+	t.Helper()
+	rows, err := l.db.Query("SELECT state, COALESCE(router_id,'') FROM device_events ORDER BY ts_ms, id")
+	if err != nil {
+		t.Fatalf("leer device_events: %v", err)
+	}
+	defer rows.Close()
+	var out []string
+	for rows.Next() {
+		var state, router string
+		if err := rows.Scan(&state, &router); err != nil {
+			t.Fatalf("scan: %v", err)
+		}
+		out = append(out, state+"@"+router)
+	}
+	return out
+}
+
+// TestTrackDevicePresenceWaitsForAssociation: un cliente que aparece primero
+// solo por DHCP/ARP (banda "—", atribuido al gateway) no se registra hasta
+// que el AP informa de la asociación, y entonces queda bajo ese AP.
+func TestTrackDevicePresenceWaitsForAssociation(t *testing.T) {
+	l := testLivePresence(t)
+	l.trackDevicePresence(nil, 1000) // siembra vacía
+
+	arpOnly := Device{MAC: "AA:BB:CC:DD:EE:04", RouterID: "gw", Online: true, Band: "—"}
+	l.trackDevicePresence([]Device{arpOnly}, 5000)
+	if got := eventRouters(t, l); len(got) != 0 {
+		t.Fatalf("sin asociación WiFi no debería registrarse presencia: %v", got)
+	}
+
+	sig := -48
+	associated := Device{MAC: arpOnly.MAC, RouterID: "ap1", Online: true, Band: "5 GHz", SignalDbm: &sig}
+	l.trackDevicePresence([]Device{associated}, 9000)
+	if got := eventRouters(t, l); !reflect.DeepEqual(got, []string{"online@ap1"}) {
+		t.Fatalf("eventos = %v, esperaba [online@ap1]", got)
+	}
+}
+
+// TestTrackDevicePresenceRecordsAPChange: un cliente online que pasa a otro
+// AP abre un tramo nuevo bajo ese AP (los APs sin feed de roaming, como los
+// Orbi, no dan otra señal del cambio); seguir en el mismo AP no registra nada.
+func TestTrackDevicePresenceRecordsAPChange(t *testing.T) {
+	l := testLivePresence(t)
+	l.trackDevicePresence(nil, 1000) // siembra vacía
+
+	onAP1 := Device{MAC: "AA:BB:CC:DD:EE:05", RouterID: "ap1", Online: true, Band: "5 GHz"}
+	onAP2 := Device{MAC: onAP1.MAC, RouterID: "ap2", Online: true, Band: "5 GHz"}
+	l.trackDevicePresence([]Device{onAP1}, 5000)
+	l.trackDevicePresence([]Device{onAP1}, 9000)
+	l.trackDevicePresence([]Device{onAP2}, 13000)
+	l.trackDevicePresence([]Device{onAP2}, 17000)
+
+	want := []string{"online@ap1", "online@ap2"}
+	if got := eventRouters(t, l); !reflect.DeepEqual(got, want) {
+		t.Fatalf("eventos = %v, esperaba %v", got, want)
 	}
 }

@@ -188,3 +188,64 @@ func TestIntervalsCarriesOpenSpanFromBeforeWindow(t *testing.T) {
 		t.Fatalf("tramos %+v, want vacío (venía offline)", got)
 	}
 }
+
+// TestIntervalsConnectWithoutOnlineEnds: un CONNECTED del feed de roaming con
+// el cliente offline para el poller abre un tramo que, si ningún online lo
+// confirma, termina a los ConnectGraceMs en vez de quedar abierto para siempre.
+func TestIntervalsConnectWithoutOnlineEnds(t *testing.T) {
+	db := openTestDB(t)
+	mac := macaddr.MustParse("AA:BB:CC:DD:EE:05")
+	base := int64(1000000)
+	insertDev(t, db, base, mac, "rt1", StateOffline)
+	insertRoam(t, db, base+60*60*1000, mac, "rt2", "connected")
+
+	ivs, err := Intervals(db, mac, 0)
+	if err != nil {
+		t.Fatalf("Intervals: %v", err)
+	}
+	if len(ivs) != 1 || ivs[0].RouterID != "rt2" {
+		t.Fatalf("tramos = %+v, esperaba uno en rt2", ivs)
+	}
+	start := base + 60*60*1000
+	if ivs[0].StartMs != start || ivs[0].EndMs == nil || *ivs[0].EndMs != start+ConnectGraceMs {
+		t.Fatalf("tramo sin confirmar = %+v, esperaba [%d, %d]", ivs[0], start, start+ConnectGraceMs)
+	}
+}
+
+// TestIntervalsConnectConfirmedByOnline: el online del poller que llega tras
+// el CONNECTED (va por detrás del feed) confirma el tramo, que conserva su
+// inicio y queda abierto.
+func TestIntervalsConnectConfirmedByOnline(t *testing.T) {
+	db := openTestDB(t)
+	mac := macaddr.MustParse("AA:BB:CC:DD:EE:06")
+	base := int64(1000000)
+	insertRoam(t, db, base, mac, "rt1", "connected")
+	insertDev(t, db, base+90*1000, mac, "rt1", StateOnline)
+
+	ivs, err := Intervals(db, mac, 0)
+	if err != nil {
+		t.Fatalf("Intervals: %v", err)
+	}
+	if len(ivs) != 1 || ivs[0].RouterID != "rt1" || ivs[0].StartMs != base || ivs[0].EndMs != nil {
+		t.Fatalf("tramos = %+v, esperaba uno abierto en rt1 desde %d", ivs, base)
+	}
+}
+
+// TestIntervalsLateOnlineAfterGrace: un online posterior al plazo abre su
+// propio tramo; el CONNECTED sin confirmar ya había terminado.
+func TestIntervalsLateOnlineAfterGrace(t *testing.T) {
+	db := openTestDB(t)
+	mac := macaddr.MustParse("AA:BB:CC:DD:EE:07")
+	base := int64(1000000)
+	insertRoam(t, db, base, mac, "rt1", "connected")
+	late := base + ConnectGraceMs + 60*1000
+	insertDev(t, db, late, mac, "rt1", StateOnline)
+
+	ivs, err := Intervals(db, mac, 0)
+	if err != nil {
+		t.Fatalf("Intervals: %v", err)
+	}
+	if len(ivs) != 2 || ivs[0].EndMs == nil || *ivs[0].EndMs != base+ConnectGraceMs || ivs[1].StartMs != late || ivs[1].EndMs != nil {
+		t.Fatalf("tramos = %+v, esperaba [%d, %d] y uno abierto desde %d", ivs, base, base+ConnectGraceMs, late)
+	}
+}

@@ -494,10 +494,12 @@ type Live struct {
 	// (default true; persistido en kv impostorEnabledKey).
 	impostorEnabled bool
 	// Presencia wireless (issue #184): devicePresence = MAC → online del
-	// último ciclo evaluado; presenceMisses = ticks seguidos sin verse.
+	// último ciclo evaluado; presenceAP = AP bajo el que está registrado su
+	// tramo abierto; presenceMisses = ticks seguidos sin verse.
 	// presenceSeen evita la avalancha del primer ciclo (anti-arranque).
 	presenceSeen         bool
 	devicePresence       map[string]bool
+	presenceAP           map[string]string
 	presenceMisses       map[string]int
 	presenceOfflineAfter int // ticks sin verse antes de declarar offline (default 3)
 	// presencePruneAfter: ticks sin verse que eliminan la MAC de los mapas
@@ -659,6 +661,7 @@ func NewLive(cfg *config.Config, d *db.DB, initial []RouterConfig, pool *SSHPool
 		impostorAllow:        map[string]bool{},
 		impostorEnabled:      true,
 		devicePresence:       map[string]bool{},
+		presenceAP:           map[string]string{},
 		presenceMisses:       map[string]int{},
 		presenceOfflineAfter: 3,
 		presencePruneAfter:   2000,
@@ -3192,8 +3195,12 @@ func firstNonEmpty(vals ...string) string {
 
 // trackDevicePresence emite device_offline/device_online cuando una MAC
 // wireless pasa de vista a no-vista (N ticks) o viceversa (issue #184).
-// Solo se rastrean MACs wireless (Band != "cable"): el FDB de cableados es
-// volátil y daría falsos offline. Anti-falsos positivos: un tick perdido no
+// Solo se rastrean MACs con asociación WiFi (isWirelessBand): el FDB de
+// cableados es volátil y daría falsos offline, y un cliente visto solo por
+// DHCP/ARP (banda "—") lleva el gateway como router, no su AP: se registra
+// cuando el AP informa de la asociación. Un cliente online que cambia de AP
+// abre otro tramo con un online bajo el AP nuevo (los APs sin feed de
+// roaming no dan otra señal del cambio). Anti-falsos positivos: un tick perdido no
 // dispara — hace falta `presenceOfflineAfter` ticks seguidos sin verse.
 // Anti-arranque: el primer ciclo solo puebla el estado (todo lo ya conectado
 // en boot no genera online). Poda: una MAC offline desde hace muchos ticks
@@ -3204,14 +3211,16 @@ func (l *Live) trackDevicePresence(devices []Device, nowMs int64) {
 	defer l.mu.Unlock()
 	seen := map[string]bool{}
 	for _, d := range devices {
-		if !d.Online || d.Band == "cable" {
+		if !d.Online || !isWirelessBand(d.Band) {
 			continue
 		}
 		seen[d.MAC] = true
-		if l.presenceSeen && !l.devicePresence[d.MAC] {
+		newStretch := !l.devicePresence[d.MAC] || l.presenceAP[d.MAC] != d.RouterID
+		if l.presenceSeen && newStretch {
 			l.insertDeviceEvent(d.MAC, d.RouterID, deviceevents.StateOnline, d.SignalDbm, nowMs)
 		}
 		l.devicePresence[d.MAC] = true
+		l.presenceAP[d.MAC] = d.RouterID
 		l.presenceMisses[d.MAC] = 0
 	}
 	for mac, wasOnline := range l.devicePresence {
@@ -3238,6 +3247,7 @@ func (l *Live) trackDevicePresence(devices []Device, nowMs int64) {
 			if misses >= l.presencePruneAfter {
 				delete(l.presenceMisses, mac)
 				delete(l.devicePresence, mac)
+				delete(l.presenceAP, mac)
 			}
 		}
 	}
