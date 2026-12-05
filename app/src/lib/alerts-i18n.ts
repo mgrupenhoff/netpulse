@@ -60,6 +60,7 @@ export function alertDescription(t: TFunction, ev: AlertEvent): string {
 function unknownDeviceKey(v: Record<string, string>): string {
   if (!v.where) return 'description' // alerts stored before `where` existed
   if (v.name) return v.ip ? 'descriptionNamed' : 'descriptionNamedNoIp'
+  if (v.previousName) return v.ip ? 'descriptionRotated' : 'descriptionRotatedNoIp'
   return v.ip ? 'descriptionWhere' : 'description'
 }
 
