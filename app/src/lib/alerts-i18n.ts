@@ -45,14 +45,22 @@ export function alertDescription(t: TFunction, ev: AlertEvent): string {
     })
     if (translated !== '') return translated
   }
-  // An unknown device is found by where it is, not by its MAC: when the
-  // server sends the IP and what it is plugged into, use the variant that
-  // says so. The original key stays for alerts already stored without those
-  // vars, which would otherwise render the placeholders unsubstituted.
-  if (ev.type === 'unknown-device' && ev.vars?.ip && ev.vars?.where) {
-    return t(`alerts.types.${ev.type}.descriptionWhere`, { defaultValue: ev.description, ...ev.vars })
-  }
-  return t(`alerts.types.${ev.type}.description`, { defaultValue: ev.description, ...(ev.vars ?? {}) })
+  const vars = ev.vars ?? {}
+  const key = ev.type === 'unknown-device' ? unknownDeviceKey(vars) : 'description'
+  return t(`alerts.types.${ev.type}.${key}`, { defaultValue: ev.description, ...vars })
+}
+
+/**
+ * Which unknown-device description fits the vars the alert carries. An
+ * unknown device is found by where it is, so the variants name the IP and
+ * what it is plugged into, and lead with the name once the client has one.
+ * A variant is only chosen when every value it interpolates is present:
+ * alerts stored before those vars existed keep the plain description.
+ */
+function unknownDeviceKey(v: Record<string, string>): string {
+  if (!v.where) return 'description' // alerts stored before `where` existed
+  if (v.name) return v.ip ? 'descriptionNamed' : 'descriptionNamedNoIp'
+  return v.ip ? 'descriptionWhere' : 'description'
 }
 
 /** Hint traducido; undefined cuando la alerta no lleva hint. */
