@@ -97,6 +97,7 @@
     "ssid": "SSID",
     "privateMac": "비공개 MAC",
     "privateMacYes": "예",
+    "previousMac": "이전 MAC",
     "port": "포트",
     "wgPeerCaption": "WireGuard 피어 · wg0",
     "reason": {
@@ -330,7 +331,9 @@
         "description": "{{mac}}이(가) {{router}}에 연결했습니다",
         "descriptionWhere": "{{mac}} · {{ip}}이(가) {{where}}에 연결했습니다",
         "descriptionNamed": "{{name}} ({{mac}}) · {{ip}}이(가) {{where}}에 연결했습니다",
-        "descriptionNamedNoIp": "{{name}} ({{mac}})이(가) {{where}}에 연결했습니다"
+        "descriptionNamedNoIp": "{{name}} ({{mac}})이(가) {{where}}에 연결했습니다",
+        "descriptionRotated": "새 MAC을 쓰는 {{previousName}}일 가능성이 높음: {{mac}} · {{ip}}이(가) {{where}}에 연결했습니다",
+        "descriptionRotatedNoIp": "새 MAC을 쓰는 {{previousName}}일 가능성이 높음: {{mac}}이(가) {{where}}에 연결했습니다"
       },
       "new-client": {
         "title": "새 클라이언트: {{name}}",
@@ -874,7 +877,37 @@
       "saveError": "저장할 수 없습니다",
       "errorName": "식별할 이름을 입력하세요(또는 장치를 익명으로 두세요).",
       "banner_other": "연결된 기기 {{count}}대 미식별",
-      "bannerAction": "식별"
+      "action": "식별",
+      "evidence": {
+        "privateMac": "비공개 MAC",
+        "loadError": "단서를 불러오지 못했습니다.",
+        "earlierTitle": "이전 MAC으로 추정",
+        "earlierProbably": "{{mac}}과(와) 같은 기기일 가능성이 높음, {{date}}부터 확인됨",
+        "earlierProbablyNamed": "{{name}} ({{mac}})일 가능성이 높음, {{date}}부터 확인됨",
+        "earlierPossibly": "같은 기기일 수 있음:",
+        "earlierSeenSince": "{{date}}부터 확인됨",
+        "earlierLinked": "{{mac}}에 연결됨",
+        "earlierAmbiguous_other": "그 무렵 비공개 MAC이 최소 {{count}}개 떠났습니다. 어느 것인지는 알 수 없습니다",
+        "apUnknown": "AP 알 수 없음",
+        "presenceTitle": "접속 상태(7일)",
+        "presenceWired": "유선 기기는 접속 이력이 없습니다.",
+        "presenceInsufficient": "아직 접속 이력이 충분하지 않습니다.",
+        "portable": "휴대용(AP {{count}}대)",
+        "stationary": "고정형",
+        "leavesPremises": "외부로 나감",
+        "staysOnPremises": "외부로 나가지 않음",
+        "awayTitle": "부재 시간",
+        "awaySince": "{{time}}부터",
+        "awaySinceDate": "{{date}} {{time}}부터",
+        "awayShowMore": "{{count}}개 더 보기",
+        "awayShowLess": "간략히 보기",
+        "overlapTitle": "같은 시간에 부재 중인 기기",
+        "overlapCount": "부재 {{matched}}/{{counted}}회",
+        "overlapNone": "이름이 있는 기기 중 부재 시간이 겹치는 기기가 없습니다.",
+        "overlapCrowded": "같은 시간에 떠나는 기기가 너무 많아 비교할 수 없습니다.",
+        "overlapInsufficient": "비교하기에는 아직 부재 횟수가 부족합니다.",
+        "overlapSkipped": "비교하지 못했습니다: 활동이 너무 많습니다."
+      }
     },
     "pin": {
       "pin": "필터 고정",

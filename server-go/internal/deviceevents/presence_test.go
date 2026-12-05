@@ -1,6 +1,7 @@
 package deviceevents
 
 import (
+	"context"
 	"database/sql"
 	"testing"
 	"time"
@@ -52,7 +53,7 @@ func TestIntervalsCutsOnAPChange(t *testing.T) {
 	t2 := base + 10*60*1000
 	insertRoamAP(t, db, t2, mac, "unifi", "connected", "74:AC:B9:00:00:02")
 
-	ivs, err := Intervals(db, mac, 0)
+	ivs, err := Intervals(context.Background(), db, mac, 0)
 	if err != nil {
 		t.Fatalf("Intervals: %v", err)
 	}
@@ -74,7 +75,7 @@ func TestIntervalsSameAPKeepsTheSpan(t *testing.T) {
 	mac := macaddr.MustParse("AA:BB:CC:DD:EE:0B")
 	insertRoamAP(t, db, base, mac, "unifi", "connected", "74:AC:B9:00:00:01")
 	insertRoamAP(t, db, base+5*60*1000, mac, "unifi", "connected", "74:AC:B9:00:00:01")
-	ivs, err := Intervals(db, mac, 0)
+	ivs, err := Intervals(context.Background(), db, mac, 0)
 	if err != nil {
 		t.Fatalf("Intervals: %v", err)
 	}
@@ -98,7 +99,7 @@ func TestIntervalsOnlineOffline(t *testing.T) {
 	end := base + 30*60*1000
 	insertDev(t, db, end, mac, "rt1", StateOffline)
 
-	ivs, err := Intervals(db, mac, 0)
+	ivs, err := Intervals(context.Background(), db, mac, 0)
 	if err != nil {
 		t.Fatalf("Intervals: %v", err)
 	}
@@ -117,7 +118,7 @@ func TestIntervalsOpenEndsNil(t *testing.T) {
 	db := openTestDB(t)
 	mac := macaddr.MustParse("AA:BB:CC:DD:EE:02")
 	insertDev(t, db, 1000, mac, "rt1", StateOnline)
-	ivs, err := Intervals(db, mac, 0)
+	ivs, err := Intervals(context.Background(), db, mac, 0)
 	if err != nil {
 		t.Fatalf("Intervals: %v", err)
 	}
@@ -134,7 +135,7 @@ func TestIntervalsRoamSplitsInterval(t *testing.T) {
 	// El cliente salta a rt2: CONNECTED en rt2 cierra el tramo y abre otro.
 	insertRoam(t, db, base+10*60*1000, mac, "rt2", "connected")
 
-	ivs, err := Intervals(db, mac, 0)
+	ivs, err := Intervals(context.Background(), db, mac, 0)
 	if err != nil {
 		t.Fatalf("Intervals: %v", err)
 	}
@@ -157,7 +158,7 @@ func TestIntervalsSameRouterOnlineIsNoop(t *testing.T) {
 	mac := macaddr.MustParse("AA:BB:CC:DD:EE:04")
 	insertDev(t, db, 1000, mac, "rt1", StateOnline)
 	insertDev(t, db, 2000, mac, "rt1", StateOnline) // reconexión rápida: no-op
-	ivs, err := Intervals(db, mac, 0)
+	ivs, err := Intervals(context.Background(), db, mac, 0)
 	if err != nil {
 		t.Fatalf("Intervals: %v", err)
 	}
@@ -186,7 +187,7 @@ func TestRoamCountsAndPrune(t *testing.T) {
 	if len(rc) != 1 || rc[0].Connects != 5 {
 		t.Fatalf("RoamCounts = %+v, want 1 entrada con 5", rc)
 	}
-	n, err := CountConnects(db, m5, now-24*3600*1000)
+	n, err := CountConnects(context.Background(), db, m5, now-24*3600*1000)
 	if err != nil || n != 5 {
 		t.Fatalf("CountConnects = %d, %v; want 5", n, err)
 	}
@@ -215,7 +216,7 @@ func TestIntervalsCarriesOpenSpanFromBeforeWindow(t *testing.T) {
 	// Se conectó hace 3 días y siguió online; la ventana es de 1 día.
 	insertDev(t, db, now.Add(-72*time.Hour).UnixMilli(), mac, "gw", StateOnline)
 	since := now.Add(-24 * time.Hour).UnixMilli()
-	got, err := Intervals(db, mac, since)
+	got, err := Intervals(context.Background(), db, mac, since)
 	if err != nil {
 		t.Fatalf("intervals: %v", err)
 	}
@@ -225,14 +226,69 @@ func TestIntervalsCarriesOpenSpanFromBeforeWindow(t *testing.T) {
 	// Y un offline dentro de la ventana lo cierra.
 	off := now.Add(-2 * time.Hour).UnixMilli()
 	insertDev(t, db, off, mac, "gw", StateOffline)
-	got, _ = Intervals(db, mac, since)
+	got, _ = Intervals(context.Background(), db, mac, since)
 	if len(got) != 1 || got[0].EndMs == nil || *got[0].EndMs != off {
 		t.Fatalf("tramos tras offline %+v, want cerrado en %d", got, off)
 	}
 	// Si el último estado previo era offline, no se arrastra nada.
 	mac2 := macaddr.MustParse("AA:BB:CC:00:00:02")
 	insertDev(t, db, now.Add(-72*time.Hour).UnixMilli(), mac2, "gw", StateOffline)
-	if got, _ := Intervals(db, mac2, since); len(got) != 0 {
+	if got, _ := Intervals(context.Background(), db, mac2, since); len(got) != 0 {
 		t.Fatalf("tramos %+v, want vacío (venía offline)", got)
 	}
+}
+
+func TestBuildIntervalsPure(t *testing.T) {
+	t.Run("roam divide tramo abierto", func(t *testing.T) {
+		base := int64(1_000_000)
+		devEv := []Event{{TsMs: base, RouterID: "ap-1", State: StateOnline}}
+		roamEv := []RoamConnected{{TsMs: base + 10*60*1000, RouterID: "ap-2"}}
+
+		ivs := BuildIntervals(devEv, roamEv, 0, "")
+		if len(ivs) != 2 {
+			t.Fatalf("esperaba 2 tramos tras el roam, obtuve %d: %+v", len(ivs), ivs)
+		}
+		if ivs[0].RouterID != "ap-1" || ivs[1].RouterID != "ap-2" {
+			t.Fatalf("routers inesperados: %+v", ivs)
+		}
+		if ivs[0].EndMs == nil || *ivs[0].EndMs != base+10*60*1000 {
+			t.Fatalf("el primer tramo debería cerrarse en el roam: %+v", ivs[0])
+		}
+		if ivs[1].StartMs != base+10*60*1000 || ivs[1].EndMs != nil {
+			t.Fatalf("el segundo tramo debería abrirse en el roam y seguir abierto: %+v", ivs[1])
+		}
+	})
+
+	t.Run("online en el mismo router no hace nada", func(t *testing.T) {
+		devEv := []Event{
+			{TsMs: 1000, RouterID: "ap-1", State: StateOnline},
+			{TsMs: 2000, RouterID: "ap-1", State: StateOnline},
+		}
+		ivs := BuildIntervals(devEv, nil, 0, "")
+		if len(ivs) != 1 || ivs[0].StartMs != 1000 || ivs[0].EndMs != nil {
+			t.Fatalf("esperaba un único tramo abierto en ap-1, obtuve %+v", ivs)
+		}
+	})
+
+	t.Run("offline cierra el tramo", func(t *testing.T) {
+		devEv := []Event{
+			{TsMs: 1000, RouterID: "ap-1", State: StateOnline},
+			{TsMs: 5000, RouterID: "ap-1", State: StateOffline},
+		}
+		ivs := BuildIntervals(devEv, nil, 0, "")
+		if len(ivs) != 1 || ivs[0].EndMs == nil || *ivs[0].EndMs != 5000 {
+			t.Fatalf("esperaba un tramo cerrado en 5000, obtuve %+v", ivs)
+		}
+	})
+
+	t.Run("openAt abre el primer tramo", func(t *testing.T) {
+		devEv := []Event{{TsMs: 5000, RouterID: "ap-1", State: StateOffline}}
+		ivs := BuildIntervals(devEv, nil, 1000, "ap-1")
+		if len(ivs) != 1 {
+			t.Fatalf("esperaba 1 tramo, obtuve %d: %+v", len(ivs), ivs)
+		}
+		if ivs[0].RouterID != "ap-1" || ivs[0].StartMs != 1000 || ivs[0].EndMs == nil || *ivs[0].EndMs != 5000 {
+			t.Fatalf("tramo abierto desde openAt incorrecto: %+v", ivs[0])
+		}
+	})
 }

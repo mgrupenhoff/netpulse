@@ -99,6 +99,7 @@
     "ssid": "SSID",
     "privateMac": "Private MAC",
     "privateMacYes": "Ja",
+    "previousMac": "Vorherige MAC",
     "port": "Port",
     "wgPeerCaption": "WireGuard-Peer · wg0",
     "reason": {
@@ -333,7 +334,9 @@
         "description": "{{mac}} hat sich mit {{router}} verbunden",
         "descriptionWhere": "{{mac}} · {{ip}} hat sich mit {{where}} verbunden",
         "descriptionNamed": "{{name}} ({{mac}}) · {{ip}} hat sich mit {{where}} verbunden",
-        "descriptionNamedNoIp": "{{name}} ({{mac}}) hat sich mit {{where}} verbunden"
+        "descriptionNamedNoIp": "{{name}} ({{mac}}) hat sich mit {{where}} verbunden",
+        "descriptionRotated": "Wahrscheinlich {{previousName}} mit neuer MAC: {{mac}} · {{ip}} hat sich mit {{where}} verbunden",
+        "descriptionRotatedNoIp": "Wahrscheinlich {{previousName}} mit neuer MAC: {{mac}} hat sich mit {{where}} verbunden"
       },
       "new-client": {
         "title": "Neuer Client: {{name}}",
@@ -880,7 +883,38 @@
       "errorName": "Gib einen Namen zur Identifizierung ein (oder lass das Gerät anonym).",
       "banner_other": "{{count}} verbundene Geräte nicht identifiziert",
       "banner_one": "{{count}} verbundenes Gerät nicht identifiziert",
-      "bannerAction": "Identifizieren"
+      "action": "Identifizieren",
+      "evidence": {
+        "privateMac": "Private MAC",
+        "loadError": "Die Hinweise konnten nicht geladen werden.",
+        "earlierTitle": "Wahrscheinliche frühere MAC",
+        "earlierProbably": "Wahrscheinlich dasselbe Gerät wie {{mac}}, gesehen seit {{date}}",
+        "earlierProbablyNamed": "Wahrscheinlich {{name}} ({{mac}}), gesehen seit {{date}}",
+        "earlierPossibly": "Möglicherweise dasselbe Gerät wie",
+        "earlierSeenSince": "gesehen seit {{date}}",
+        "earlierLinked": "Verknüpft mit {{mac}}",
+        "earlierAmbiguous_one": "Mindestens {{count}} private MAC verschwand etwa zu dieser Zeit. Welche, lässt sich nicht feststellen",
+        "earlierAmbiguous_other": "Mindestens {{count}} private MACs verschwanden etwa zu dieser Zeit. Welche, lässt sich nicht feststellen",
+        "apUnknown": "AP unbekannt",
+        "presenceTitle": "Anwesenheit (7 Tage)",
+        "presenceWired": "Keine Anwesenheitshistorie für Geräte am Kabel.",
+        "presenceInsufficient": "Noch nicht genug Anwesenheitshistorie.",
+        "portable": "Mobil ({{count}} APs)",
+        "stationary": "Stationär",
+        "leavesPremises": "Verlässt den Standort",
+        "staysOnPremises": "Bleibt am Standort",
+        "awayTitle": "Abwesenheiten",
+        "awaySince": "seit {{time}}",
+        "awaySinceDate": "{{date}}, seit {{time}}",
+        "awayShowMore": "{{count}} weitere anzeigen",
+        "awayShowLess": "Weniger anzeigen",
+        "overlapTitle": "Zur selben Zeit abwesend wie",
+        "overlapCount": "{{matched}}/{{counted}} Abwesenheiten",
+        "overlapNone": "Kein benanntes Gerät hat dieselben Abwesenheiten.",
+        "overlapCrowded": "Zu viele Geräte gehen zur selben Zeit, um sie zu vergleichen.",
+        "overlapInsufficient": "Noch nicht genug Abwesenheiten für einen Vergleich.",
+        "overlapSkipped": "Vergleich nicht möglich: zu viel Aktivität."
+      }
     },
     "pin": {
       "pin": "Filter anheften",

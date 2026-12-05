@@ -97,6 +97,7 @@
     "ssid": "SSID",
     "privateMac": "プライベート MAC",
     "privateMacYes": "はい",
+    "previousMac": "以前の MAC",
     "port": "ポート",
     "wgPeerCaption": "WireGuard ピア · wg0",
     "reason": {
@@ -330,7 +331,9 @@
         "description": "{{mac}} が {{router}} に接続しました",
         "descriptionWhere": "{{mac}} · {{ip}} が {{where}} に接続しました",
         "descriptionNamed": "{{name}} ({{mac}}) · {{ip}} が {{where}} に接続しました",
-        "descriptionNamedNoIp": "{{name}} ({{mac}}) が {{where}} に接続しました"
+        "descriptionNamedNoIp": "{{name}} ({{mac}}) が {{where}} に接続しました",
+        "descriptionRotated": "おそらく新しい MAC の {{previousName}}: {{mac}} · {{ip}} が {{where}} に接続しました",
+        "descriptionRotatedNoIp": "おそらく新しい MAC の {{previousName}}: {{mac}} が {{where}} に接続しました"
       },
       "new-client": {
         "title": "新しいクライアント：{{name}}",
@@ -874,7 +877,37 @@
       "saveError": "保存できませんでした",
       "errorName": "識別するには名前を入力してください（または匿名のままにします）。",
       "banner_other": "接続済みデバイス {{count}} 台が未識別",
-      "bannerAction": "識別"
+      "action": "識別",
+      "evidence": {
+        "privateMac": "プライベート MAC",
+        "loadError": "手がかりを読み込めませんでした。",
+        "earlierTitle": "以前の MAC の候補",
+        "earlierProbably": "おそらく {{mac}} と同じデバイス（{{date}} から検出）",
+        "earlierProbablyNamed": "おそらく {{name}} ({{mac}})（{{date}} から検出）",
+        "earlierPossibly": "同じデバイスの可能性:",
+        "earlierSeenSince": "{{date}} から検出",
+        "earlierLinked": "{{mac}} とリンク済み",
+        "earlierAmbiguous_other": "その頃に少なくとも {{count}} 件のプライベート MAC が離脱しました。どれかは特定できません",
+        "apUnknown": "AP 不明",
+        "presenceTitle": "在席状況（7 日間）",
+        "presenceWired": "有線デバイスの接続履歴はありません。",
+        "presenceInsufficient": "接続履歴がまだ足りません。",
+        "portable": "持ち運び型（AP {{count}} 台）",
+        "stationary": "据え置き型",
+        "leavesPremises": "外出する",
+        "staysOnPremises": "外出しない",
+        "awayTitle": "不在の時間帯",
+        "awaySince": "{{time}} から",
+        "awaySinceDate": "{{date}} {{time}} から",
+        "awayShowMore": "さらに {{count}} 件を表示",
+        "awayShowLess": "表示を減らす",
+        "overlapTitle": "同じ時間帯に不在のデバイス",
+        "overlapCount": "不在 {{matched}}/{{counted}} 回",
+        "overlapNone": "同じ時間帯に不在になる名前付きデバイスはありません。",
+        "overlapCrowded": "同じ時間帯に離脱するデバイスが多すぎて比較できません。",
+        "overlapInsufficient": "比較に必要な不在の回数がまだ足りません。",
+        "overlapSkipped": "比較できませんでした: アクティビティが多すぎます。"
+      }
     },
     "pin": {
       "pin": "フィルタを固定",
