@@ -395,6 +395,11 @@ func (s *server) registerKnownMacsRoutes(mux *http.ServeMux) {
 		// #1278: re-alta manual quita la lápida (en el camino de éxito: en el
 		// de error no se registró nada y la lápida debe quedarse).
 		_ = s.db.DeleteDeletedClient(mac.String())
+		// Una alerta de desconocido abierta recibe el nombre ya, aunque el
+		// cliente esté offline y no vaya a pasar por el rastreo.
+		if s.adapter != nil {
+			s.adapter.AmendUnknownDeviceName(mac.String(), body.Name)
+		}
 		writeJSON(w, http.StatusOK, knownMacItem{MAC: mac, Name: body.Name, Note: body.Note})
 	})))
 

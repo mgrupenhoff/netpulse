@@ -80,6 +80,10 @@
     "findDevice": "Localizar este dispositivo",
     "identifyDevice": "Identificar este dispositivo",
     "connectedTo": "Conectado a",
+    "name": "Nombre",
+    "ssid": "SSID",
+    "privateMac": "MAC privada",
+    "privateMacYes": "Sí",
     "port": "Puerto",
     "wgPeerCaption": "Peer WireGuard · wg0",
     "reason": {
@@ -294,7 +298,9 @@
       "unknown-device": {
         "title": "Dispositivo desconocido",
         "description": "{{mac}} se ha conectado a {{router}}",
-        "descriptionWhere": "{{mac}} · {{ip}} se ha conectado a {{where}}"
+        "descriptionWhere": "{{mac}} · {{ip}} se ha conectado a {{where}}",
+        "descriptionNamed": "{{name}} ({{mac}}) · {{ip}} se ha conectado a {{where}}",
+        "descriptionNamedNoIp": "{{name}} ({{mac}}) se ha conectado a {{where}}"
       },
       "new-client": {
         "title": "Cliente nuevo: {{name}}",

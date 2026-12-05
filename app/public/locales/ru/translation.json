@@ -84,6 +84,10 @@
     "findDevice": "Найти это устройство",
     "identifyDevice": "Опознать это устройство",
     "connectedTo": "Подключено к",
+    "name": "Имя",
+    "ssid": "SSID",
+    "privateMac": "Частный MAC",
+    "privateMacYes": "Да",
     "port": "Порт",
     "wgPeerCaption": "Пир WireGuard · wg0",
     "reason": {
@@ -300,7 +304,9 @@
       "unknown-device": {
         "title": "Неизвестное устройство",
         "description": "{{mac}} подключилось к {{router}}",
-        "descriptionWhere": "{{mac}} · {{ip}} подключилось к {{where}}"
+        "descriptionWhere": "{{mac}} · {{ip}} подключилось к {{where}}",
+        "descriptionNamed": "{{name}} ({{mac}}) · {{ip}} подключилось к {{where}}",
+        "descriptionNamedNoIp": "{{name}} ({{mac}}) подключилось к {{where}}"
       },
       "new-client": {
         "title": "Новый клиент: {{name}}",

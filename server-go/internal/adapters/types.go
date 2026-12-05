@@ -1355,6 +1355,11 @@ type Snapshotter interface {
 	// para una MAC (#772 "dejar como anónimo"): la marca como ya avisada en
 	// memoria y en kv (sobrevive a reinicios). En demo es no-op.
 	DismissUnknownDevice(mac string)
+	// AmendUnknownDeviceName pone name en la alerta abierta de "dispositivo
+	// desconocido" de mac aunque el cliente esté offline: PUT known-macs lo
+	// llama al nombrarlo, porque el rastreo solo ve clientes online y una MAC
+	// privada puede no volver nunca. En demo es no-op.
+	AmendUnknownDeviceName(mac, name string)
 	// GetAlerts lista las alertas (más recientes primero, máx 100).
 	GetAlerts(ctx context.Context) []AlertEvent
 	// AlertsEngine expone el motor de alertas (SPEC-ALERTAS §3): config,
