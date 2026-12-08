@@ -88,6 +88,7 @@
     "ssid": "SSID",
     "privateMac": "Частный MAC",
     "privateMacYes": "Да",
+    "previousMac": "Прежний MAC",
     "port": "Порт",
     "wgPeerCaption": "Пир WireGuard · wg0",
     "reason": {
@@ -306,7 +307,9 @@
         "description": "{{mac}} подключилось к {{router}}",
         "descriptionWhere": "{{mac}} · {{ip}} подключилось к {{where}}",
         "descriptionNamed": "{{name}} ({{mac}}) · {{ip}} подключилось к {{where}}",
-        "descriptionNamedNoIp": "{{name}} ({{mac}}) подключилось к {{where}}"
+        "descriptionNamedNoIp": "{{name}} ({{mac}}) подключилось к {{where}}",
+        "descriptionRotated": "Вероятно, {{previousName}} с новым MAC: {{mac}} · {{ip}} подключилось к {{where}}",
+        "descriptionRotatedNoIp": "Вероятно, {{previousName}} с новым MAC: {{mac}} подключилось к {{where}}"
       },
       "new-client": {
         "title": "Новый клиент: {{name}}",
@@ -800,7 +803,43 @@
       "banner_few": "{{count}} подключённых устройства не опознано",
       "banner_many": "{{count}} подключённых устройств не опознано",
       "banner_other": "{{count}} подключённого устройства не опознано",
-      "bannerAction": "Опознать"
+      "action": "Опознать",
+      "evidence": {
+        "privateMac": "Частный MAC",
+        "loadError": "Не удалось загрузить данные.",
+        "earlierTitle": "Вероятный прежний MAC",
+        "earlierProbably": "Вероятно, то же устройство, что и {{mac}}, замечено с {{date}}",
+        "earlierProbablyNamed": "Вероятно, {{name}} ({{mac}}), замечено с {{date}}",
+        "earlierPossibly": "Возможно, то же устройство, что и",
+        "earlierSeenSince": "замечено с {{date}}",
+        "earlierLinked": "Связано с {{mac}}",
+        "earlierAmbiguous_one": "Около этого времени ушёл как минимум {{count}} частный MAC; нельзя определить какой",
+        "earlierAmbiguous_few": "Около этого времени ушли как минимум {{count}} частных MAC; нельзя определить какой",
+        "earlierAmbiguous_many": "Около этого времени ушли как минимум {{count}} частных MAC; нельзя определить какой",
+        "earlierAmbiguous_other": "Около этого времени ушли как минимум {{count}} частных MAC; нельзя определить какой",
+        "apUnknown": "Точка доступа неизвестна",
+        "presenceTitle": "Присутствие (7 дней)",
+        "presenceWired": "Для проводных устройств история присутствия не ведётся.",
+        "presenceInsufficient": "Пока недостаточно данных о присутствии.",
+        "portable_one": "Переносное ({{count}} точка доступа)",
+        "portable_few": "Переносное ({{count}} точки доступа)",
+        "portable_many": "Переносное ({{count}} точек доступа)",
+        "portable_other": "Переносное ({{count}} точки доступа)",
+        "stationary": "Стационарное",
+        "leavesPremises": "Покидает помещение",
+        "staysOnPremises": "Остаётся на месте",
+        "awayTitle": "Периоды отсутствия",
+        "awaySince": "с {{time}}",
+        "awaySinceDate": "{{date}}, с {{time}}",
+        "awayShowMore": "Показать ещё {{count}}",
+        "awayShowLess": "Свернуть",
+        "overlapTitle": "Отсутствует одновременно с",
+        "overlapCount": "{{matched}}/{{counted}} отсутствий",
+        "overlapNone": "Нет названных устройств с такими же отсутствиями.",
+        "overlapCrowded": "Слишком много устройств уходят одновременно, сравнить невозможно.",
+        "overlapInsufficient": "Пока недостаточно периодов отсутствия для сравнения.",
+        "overlapSkipped": "Не удалось сравнить: слишком высокая активность."
+      }
     },
     "pin": {
       "pin": "Закрепить фильтры",
