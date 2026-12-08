@@ -347,13 +347,6 @@ type knownMacItem struct {
 	Note string      `json:"note,omitempty"`
 }
 
-// validMAC normaliza y valida una dirección MAC a su forma canónica
-// (AA:BB:CC:DD:EE:FF). Acepta ':' o '-' como separador y 12 hex sin separador.
-func validMAC(raw string) (string, bool) {
-	m := macaddr.Normalize(raw)
-	return m, m != ""
-}
-
 // registerKnownMacsRoutes: GET/PUT/DELETE /api/settings/known-macs (admin,
 // issue #196) — allowlist de dispositivos confiables que no alertan como
 // "desconocido" y cuyo nombre se usa como alias.
@@ -394,7 +387,7 @@ func (s *server) registerKnownMacsRoutes(mux *http.ServeMux) {
 		}
 		// #1278: re-alta manual quita la lápida (en el camino de éxito: en el
 		// de error no se registró nada y la lápida debe quedarse).
-		_ = s.db.DeleteDeletedClient(mac.String())
+		_ = s.db.DeleteDeletedClient(mac)
 		writeJSON(w, http.StatusOK, knownMacItem{MAC: mac, Name: body.Name, Note: body.Note})
 	})))
 
