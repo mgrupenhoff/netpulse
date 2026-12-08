@@ -12,6 +12,7 @@ package alerts
 import (
 	"encoding/json"
 	"fmt"
+	"maps"
 	"sort"
 	"strings"
 	"sync"
@@ -1051,6 +1052,44 @@ func (e *Engine) MarkRead(ids ...string) {
 	if changed && cb != nil {
 		cb()
 	}
+}
+
+// AmendWhere reescribe EN SITIO la descripción y las vars de las alertas
+// activas que cumplen match: amend recibe una copia de las vars (nunca nil) y
+// devuelve la nueva descripción. A diferencia de EmitOrUpdate conserva Ts,
+// leído/pospuesto y posición en el feed, y no avisa al Notifier. Las alertas
+// resueltas no se tocan y las que no cambian no se persisten ni cuentan. Si
+// alguna cambió, avisa a OnChange tras soltar el mutex. match y amend corren
+// con el mutex del engine tomado: no deben llamar de vuelta al engine.
+// Devuelve cuántas alertas enmendó.
+func (e *Engine) AmendWhere(
+	match func(AlertEvent) bool, amend func(vars map[string]string) string,
+) int {
+	e.mu.Lock()
+	n := 0
+	for i, ev := range e.list {
+		if ev.ResolvedTs != 0 || !match(ev) {
+			continue
+		}
+		vars := maps.Clone(ev.Vars)
+		if vars == nil {
+			vars = map[string]string{}
+		}
+		desc := amend(vars)
+		if desc == ev.Description && maps.Equal(vars, ev.Vars) {
+			continue
+		}
+		ev.Vars, ev.Description = vars, desc
+		e.list[i] = ev
+		e.persistLocked(ev)
+		n++
+	}
+	cb := e.onChange
+	e.mu.Unlock()
+	if n > 0 && cb != nil {
+		cb()
+	}
+	return n
 }
 
 // pruneReadOrdLocked poda el FIFO del read-set, PERO sin expulsar IDs que
