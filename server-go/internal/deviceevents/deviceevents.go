@@ -88,12 +88,20 @@ type Interval struct {
 	EndMs    *int64 `json:"endMs"`
 }
 
+// ConnectGraceMs: lo que puede tardar el poller en ver online a un cliente
+// tras su CONNECTED en el feed de roaming (ticks de ~30 s más el filtro de
+// MACs de menos de un minuto, #1818), con margen.
+const ConnectGraceMs int64 = 5 * 60 * 1000
+
 // Intervals construye los tramos de presencia de una MAC a partir de
 // device_events (online/offline del poller, #184) fundidos con los
 // AP-STA-CONNECTED de roam_events (#14.5): un CONNECTED en otro router
 // mientras hay tramo abierto cierra ese tramo y abre uno nuevo (roaming).
 // Los eventos se recorren en ascendente; un online en el mismo router que el
 // tramo abierto es no-op (el poller repite online por reconexiones rápidas).
+// Un CONNECTED con el cliente offline para el poller abre un tramo sin
+// confirmar: el online que llega después (el poller va por detrás del feed)
+// lo confirma; si no llega en ConnectGraceMs, el tramo termina ahí.
 func Intervals(db *sql.DB, mac macaddr.MAC, sinceMs int64) ([]Interval, error) {
 	devEv, err := listEventsAsc(db, mac, sinceMs)
 	if err != nil {
@@ -104,21 +112,31 @@ func Intervals(db *sql.DB, mac macaddr.MAC, sinceMs int64) ([]Interval, error) {
 		return nil, err
 	}
 	out := []Interval{}
-	curIdx := -1 // índice del tramo abierto en out (-1 = ninguno)
-	// #1493: un cliente que ya estaba online ANTES de la ventana no tiene
-	// eventos dentro de ella, así que su timeline salía vacío aunque llevara
-	// días conectado (la mayoría de equipos fijos). Si su último estado previo
-	// es online, el tramo entra abierto en sinceMs y los eventos de dentro lo
-	// cierran o lo parten con normalidad.
-	if st, router, ok := lastStateBefore(db, mac, sinceMs); ok && st == StateOnline {
-		out = append(out, Interval{RouterID: router, StartMs: sinceMs})
-		curIdx = 0
+	curIdx := -1      // índice del tramo abierto en out (-1 = ninguno)
+	confirmed := true // el tramo abierto lo respalda un online del poller
+	open := func(router string, ts int64, byState bool) {
+		iv := Interval{RouterID: router, StartMs: ts}
+		if !byState {
+			deadline := ts + ConnectGraceMs
+			iv.EndMs = &deadline
+		}
+		out = append(out, iv)
+		curIdx = len(out) - 1
+		confirmed = byState
 	}
 	closeAt := func(ts int64) {
 		if curIdx >= 0 {
 			out[curIdx].EndMs = &ts
 			curIdx = -1
 		}
+	}
+	// #1493: un cliente que ya estaba online ANTES de la ventana no tiene
+	// eventos dentro de ella, así que su timeline salía vacío aunque llevara
+	// días conectado (la mayoría de equipos fijos). Si su último estado previo
+	// es online, el tramo entra abierto en sinceMs y los eventos de dentro lo
+	// cierran o lo parten con normalidad.
+	if st, router, ok := lastStateBefore(db, mac, sinceMs); ok && st == StateOnline {
+		open(router, sinceMs, true)
 	}
 	i, j := 0, 0
 	for i < len(devEv) || j < len(roamEv) {
@@ -133,15 +151,29 @@ func Intervals(db *sql.DB, mac macaddr.MAC, sinceMs int64) ([]Interval, error) {
 			ts, kind, router = roamEv[j].TsMs, "connected", roamEv[j].RouterID
 			j++
 		}
+		// Un tramo sin confirmar ya terminó en su plazo (EndMs puesto al abrirlo).
+		if curIdx >= 0 && !confirmed && ts >= *out[curIdx].EndMs {
+			curIdx = -1
+		}
 		switch kind {
-		case StateOnline, "connected":
+		case StateOnline:
+			if curIdx >= 0 && !confirmed {
+				out[curIdx].EndMs = nil
+				confirmed = true
+			}
 			if curIdx < 0 {
-				out = append(out, Interval{RouterID: router, StartMs: ts})
-				curIdx = len(out) - 1
+				open(router, ts, true)
 			} else if router != "" && out[curIdx].RouterID != router {
 				closeAt(ts)
-				out = append(out, Interval{RouterID: router, StartMs: ts})
-				curIdx = len(out) - 1
+				open(router, ts, true)
+			}
+		case "connected":
+			if curIdx < 0 {
+				open(router, ts, false)
+			} else if out[curIdx].RouterID != router {
+				wasConfirmed := confirmed
+				closeAt(ts)
+				open(router, ts, wasConfirmed)
 			}
 		case StateOffline:
 			closeAt(ts)
