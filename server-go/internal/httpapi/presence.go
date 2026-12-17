@@ -48,7 +48,7 @@ func (s *server) handleDevicePresence(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	intervals, err := deviceevents.Intervals(s.db.DB, mac, since)
+	intervals, err := deviceevents.Intervals(r.Context(), s.db.DB, mac, since)
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, "db_error")
 		return
@@ -58,7 +58,7 @@ func (s *server) handleDevicePresence(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusInternalServerError, "db_error")
 		return
 	}
-	connects24h, _ := deviceevents.CountConnects(s.db.DB, mac, now.Add(-24*time.Hour).UnixMilli())
+	connects24h, _ := deviceevents.CountConnects(r.Context(), s.db.DB, mac, now.Add(-24*time.Hour).UnixMilli())
 	writeJSON(w, http.StatusOK, map[string]any{
 		"mac":         mac,
 		"days":        days,
