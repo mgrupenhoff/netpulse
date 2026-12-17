@@ -74,28 +74,49 @@ func fdbByPort(fdb map[macaddr.MAC]string) map[string][]macaddr.MAC {
 	return byPort
 }
 
-// keptMacsForPort: MACs del puerto `port` que cuentan como clientes reales
-// del router (excluye las bridge-MACs de routers y los clientes de OTROS
-// routers: los clientes wifi de un AP aparecen en el FDB del gateway por el
-// puerto del uplink).
-func keptMacsForPort(portMACs []macaddr.MAC, routerID string, byMAC map[macaddr.MAC]int, devices []Device, routerMACs map[macaddr.MAC]bool) []macaddr.MAC {
+// filterPortClients filtra las MACs aprendidas en una boca de FDB a los
+// clientes cableados que cumplen acceptRouter, deduplicando los alias
+// enlazados (#1151) mediante la MAC canónica del dispositivo para no depender
+// del orden de iteración del mapa FDB.
+func filterPortClients(portMACs []macaddr.MAC, byMAC map[macaddr.MAC]int, devices []Device, routerMACs map[macaddr.MAC]bool, requireDevice bool, acceptRouter func(Device) bool) []macaddr.MAC {
 	kept := make([]macaddr.MAC, 0, len(portMACs))
+	seenDev := map[int]bool{}
 	for _, mac := range portMACs {
 		if routerMACs[mac] {
 			continue
 		}
 		if idx, ok := byMAC[mac]; ok {
 			d := devices[idx]
-			if d.RouterID != routerID {
+			if !acceptRouter(d) {
 				continue
 			}
 			if d.Band != "cable" && d.Band != "—" {
 				continue
 			}
+			if seenDev[idx] {
+				continue
+			}
+			seenDev[idx] = true
+			mac = d.MAC
+		} else if requireDevice {
+			continue
 		}
 		kept = append(kept, mac)
 	}
 	return kept
+}
+
+// keptMacsForPort: MACs del puerto `port` que cuentan como clientes reales
+// del router (excluye las MACs de identidad de la flota y los clientes de OTROS
+// routers: los clientes wifi de un AP aparecen en el FDB del gateway por el
+// puerto del uplink). Con requireDevice=true (puertos interiores de bajada),
+// una MAC sin Device atribuido al router no cuenta: ese puerto ve tránsito de
+// todo el subárbol aguas abajo (MACs bloqueadas, filtradas o de infraestructura)
+// y no debe inventar un switch inferido vacío.
+func keptMacsForPort(portMACs []macaddr.MAC, routerID string, byMAC map[macaddr.MAC]int, devices []Device, routerMACs map[macaddr.MAC]bool, requireDevice bool) []macaddr.MAC {
+	return filterPortClients(portMACs, byMAC, devices, routerMACs, requireDevice, func(d Device) bool {
+		return d.RouterID == routerID
+	})
 }
 
 // fdbPortMACs: las MACs que el FDB aprendio en un puerto (orden indiferente).
@@ -139,23 +160,9 @@ func portHasForeignUnit(portMACs []macaddr.MAC, byMAC map[macaddr.MAC]int, devic
 // switches aprende toda la red remota) y reclamarlos aquí pintaba el uplink
 // como switch hoja y colgaba hipervisores del switch equivocado.
 func leafSwitchClients(portMACs []macaddr.MAC, byMAC map[macaddr.MAC]int, devices []Device, routerMACs map[macaddr.MAC]bool, switchID, gatewayID string) []macaddr.MAC {
-	kept := make([]macaddr.MAC, 0, len(portMACs))
-	for _, mac := range portMACs {
-		if routerMACs[mac] {
-			continue
-		}
-		if idx, ok := byMAC[mac]; ok {
-			d := devices[idx]
-			if d.RouterID != switchID && d.RouterID != gatewayID {
-				continue
-			}
-			if d.Band != "cable" && d.Band != "—" {
-				continue
-			}
-		}
-		kept = append(kept, mac)
-	}
-	return kept
+	return filterPortClients(portMACs, byMAC, devices, routerMACs, false, func(d Device) bool {
+		return d.RouterID == switchID || d.RouterID == gatewayID
+	})
 }
 
 // hypervisorHostMAC: MAC del host de un hipervisor claro en `kept` (MACs OUI
@@ -192,9 +199,25 @@ func isUniversalMAC(mac macaddr.MAC) bool {
 	return mac.IsValid() && !mac.IsLocallyAdministered()
 }
 
+// canonicalDeviceMAC devuelve la MAC canónica del Device al que corresponde mac
+// (incluidos sus alias enlazados #1151), o mac tal cual si no es un dispositivo
+// conocido.
+func canonicalDeviceMAC(mac macaddr.MAC, byMAC map[macaddr.MAC]int, devices []Device) macaddr.MAC {
+	if idx, ok := byMAC[mac]; ok {
+		return devices[idx].MAC
+	}
+	return mac
+}
+
 // attachKeptToDist: setPort para los clientes cableados del puerto y cuelga
 // del distnode a todos salvo al propio switch (SPEC-CANON D2: sin self-attach).
 func attachKeptToDist(devices []Device, byMAC map[macaddr.MAC]int, routerID, distID, port, portLabel string, kept []macaddr.MAC, switchMac macaddr.MAC) {
+	switchIdx := -1
+	if switchMac.IsValid() {
+		if idx, ok := byMAC[switchMac]; ok {
+			switchIdx = idx
+		}
+	}
 	for _, mac := range kept {
 		idx, ok := byMAC[mac]
 		if !ok || devices[idx].RouterID != routerID {
@@ -202,7 +225,7 @@ func attachKeptToDist(devices []Device, byMAC map[macaddr.MAC]int, routerID, dis
 		}
 		devices[idx].Port = port
 		devices[idx].PortLabel = portLabel
-		if mac == switchMac {
+		if mac == switchMac || idx == switchIdx {
 			continue
 		}
 		devices[idx].AttachTo = distID
@@ -246,7 +269,7 @@ func inferLldpLinks(polled map[string]*routerPolled, devices []Device, byMAC map
 			if handled[routerID][nb.Port] {
 				continue
 			}
-			kept := keptMacsForPort(byPort[nb.Port], routerID, byMAC, devices, routerMACs)
+			kept := keptMacsForPort(byPort[nb.Port], routerID, byMAC, devices, routerMACs, false)
 			if len(kept) == 0 {
 				continue
 			}
@@ -270,9 +293,11 @@ func inferLldpLinks(polled map[string]*routerPolled, devices []Device, byMAC map
 					markHandled(routerID, nb.Port)
 					continue
 				}
-			} else if !nb.ChassisMac.IsValid() || !slices.Contains(kept, nb.ChassisMac) {
-				// Ni identidad de router ni chassis-MAC aprendida en el puerto:
-				// no hay evidencia de que sea el equipo que multiplexa.
+			} else if !nb.ChassisMac.IsValid() || !slices.Contains(kept, canonicalDeviceMAC(nb.ChassisMac, byMAC, devices)) {
+				// Ni identidad de router ni chassis-MAC aprendida en el puerto
+				// (kept guarda la MAC canónica, así que el chassis-MAC se
+				// normaliza por si es un alias enlazado): no hay evidencia de
+				// que sea el equipo que multiplexa.
 				continue
 			}
 			if _, isHyp := hypervisorHostMAC(kept, routerID, byMAC, devices); isHyp {
@@ -465,12 +490,30 @@ func inferTopologyWithGraph(polled map[string]*routerPolled, devices []Device, f
 	byMAC := make(map[macaddr.MAC]int, len(devices))
 	for i, d := range devices {
 		byMAC[d.MAC] = i
+		// #1151: las MACs enlazadas fusionadas en un canónico siguen
+		// apareciendo en el FDB; resolverlas aquí evita contarlas como
+		// clientes desconocidos del puerto de tránsito.
+		for _, alias := range d.AliasMacs {
+			if _, exists := byMAC[alias]; !exists {
+				byMAC[alias] = i
+			}
+		}
 	}
 	routerMACs := map[macaddr.MAC]bool{}
 	for _, p := range polled {
 		if p.brMac.IsValid() {
 			routerMACs[p.brMac] = true
 		}
+		// #1765: las demás interfaces propias de cada unidad (p. ej. eth0 del
+		// AP) tampoco son clientes, aunque un vecino las aprenda en su FDB.
+		for _, mac := range p.selfMacs {
+			if mac.IsValid() {
+				routerMACs[mac] = true
+			}
+		}
+	}
+	for mac := range fg.ownerOf {
+		routerMACs[mac] = true
 	}
 
 	var dists []DistributionNode
@@ -507,7 +550,7 @@ func inferTopologyWithGraph(polled map[string]*routerPolled, devices []Device, f
 			if lldpHandled[routerID][port] {
 				continue
 			}
-			kept := keptMacsForPort(byPort[port], routerID, byMAC, devices, routerMACs)
+			kept := keptMacsForPort(byPort[port], routerID, byMAC, devices, routerMACs, fg.isDownPort(routerID, port))
 			if len(kept) == 0 {
 				continue
 			}
@@ -583,13 +626,14 @@ func inferTopologyWithGraph(polled map[string]*routerPolled, devices []Device, f
 				ID: id, Kind: "inferred", RouterID: routerID, Port: port, PortLabel: portLabel(p, port), MacCount: len(kept),
 			}
 			if routerID == gatewayID {
-				for _, rp := range polled {
+				for _, rpID := range routerIDs {
+					rp := polled[rpID]
 					if !rp.cfg.AgentOnly {
 						continue
 					}
 					swMacs := map[macaddr.MAC]bool{}
 					for mac := range rp.fdb {
-						swMacs[mac] = true
+						swMacs[canonicalDeviceMAC(mac, byMAC, devices)] = true
 					}
 					allKnown := true
 					for _, mac := range kept {
