@@ -1,166 +1,20 @@
 package adapters
 
 import (
+	"reflect"
 	"testing"
 
 	"github.com/gnacho/netpulse/agent/macaddr"
 	"github.com/gnacho/netpulse/server-go/internal/db"
 )
 
-// testLivePresence: Live con DB real y estado de presencia inicializado.
+// testLivePresence: Live con DB real y tracker de presencia inicializado.
 func testLivePresence(t *testing.T) *Live {
 	t.Helper()
 	d := openLiveTestDB(t)
 	return &Live{
-		db:                   d,
-		devicePresence:       map[macaddr.MAC]bool{},
-		presenceMisses:       map[macaddr.MAC]int{},
-		presenceOfflineAfter: 3,
-	}
-}
-
-func countDeviceEvents(t *testing.T, l *Live) int {
-	t.Helper()
-	var n int
-	if err := l.db.QueryRow("SELECT COUNT(*) FROM device_events").Scan(&n); err != nil {
-		t.Fatalf("count device_events: %v", err)
-	}
-	return n
-}
-
-// TestTrackDevicePresenceAntiStartup: el primer ciclo NO emite nada (solo
-// puebla el estado) — evita la avalancha de arranque.
-func TestTrackDevicePresenceAntiStartup(t *testing.T) {
-	l := testLivePresence(t)
-	d := Device{MAC: macaddr.MustParse("AA:BB:CC:DD:EE:01"), RouterID: "rt1", Online: true, Band: "5 GHz"}
-	sig := -45
-	d.SignalDbm = &sig
-
-	l.trackDevicePresence([]Device{d}, 1000)
-	if n := countDeviceEvents(t, l); n != 0 {
-		t.Fatalf("primer ciclo: %d eventos, esperaba 0", n)
-	}
-}
-
-// TestTrackDevicePresenceOfflineTransition: online → (3 ticks sin ver) →
-// offline emite EXACTAMENTE un evento; el tick perdido aislado NO emite.
-func TestTrackDevicePresenceOfflineTransition(t *testing.T) {
-	l := testLivePresence(t)
-	d := Device{MAC: macaddr.MustParse("AA:BB:CC:DD:EE:01"), RouterID: "rt1", Online: true, Band: "5 GHz"}
-	sig := -45
-	d.SignalDbm = &sig
-
-	// Ciclo 1 (siembra): no emite.
-	l.trackDevicePresence([]Device{d}, 1000)
-	// Ciclo 2 (online sigue): no emite.
-	l.trackDevicePresence([]Device{d}, 5000)
-	if n := countDeviceEvents(t, l); n != 0 {
-		t.Fatalf("2 ciclos online: %d eventos, esperaba 0", n)
-	}
-
-	// Un solo tick sin ver (poller lento): NO dispara offline.
-	l.trackDevicePresence([]Device{}, 9000)
-	if n := countDeviceEvents(t, l); n != 0 {
-		t.Fatalf("un tick perdido: %d eventos, esperaba 0", n)
-	}
-
-	// Vuelve a verse: el tick perdido no cuenta, sigue online sin eventos.
-	l.trackDevicePresence([]Device{d}, 13000)
-	if n := countDeviceEvents(t, l); n != 0 {
-		t.Fatalf("recuperación tras 1 tick: %d eventos, esperaba 0", n)
-	}
-
-	// 3 ticks seguidos sin ver → offline.
-	l.trackDevicePresence([]Device{}, 17000)
-	l.trackDevicePresence([]Device{}, 21000)
-	l.trackDevicePresence([]Device{}, 25000)
-	if n := countDeviceEvents(t, l); n != 1 {
-		t.Fatalf("tras 3 ticks sin ver: %d eventos, esperaba 1", n)
-	}
-}
-
-// TestTrackDevicePresenceOnlineAfterOffline: tras el offline, cuando la MAC
-// reaparece se emite device_online.
-func TestTrackDevicePresenceOnlineAfterOffline(t *testing.T) {
-	l := testLivePresence(t)
-	d := Device{MAC: macaddr.MustParse("AA:BB:CC:DD:EE:01"), RouterID: "rt1", Online: true, Band: "2.4 GHz"}
-	sig := -50
-	d.SignalDbm = &sig
-
-	l.trackDevicePresence([]Device{d}, 1000) // siembra
-	l.trackDevicePresence([]Device{}, 5000)
-	l.trackDevicePresence([]Device{}, 9000)
-	l.trackDevicePresence([]Device{}, 13000) // → offline
-	if n := countDeviceEvents(t, l); n != 1 {
-		t.Fatalf("offline: %d eventos, esperaba 1", n)
-	}
-
-	// Reaparece → online. Mismo ciclo de recuperación ya puede emitir online
-	// porque la transición es offline→online (devicePresence[mac]=false).
-	l.trackDevicePresence([]Device{d}, 17000)
-	if n := countDeviceEvents(t, l); n != 2 {
-		t.Fatalf("tras reaparecer: %d eventos, esperaba 2 (offline+online)", n)
-	}
-}
-
-// TestTrackDevicePresenceNoDoubleOffline: una MAC ya declarada offline no
-// re-emite offline en ciclos posteriores mientras siga sin verse.
-func TestTrackDevicePresenceNoDoubleOffline(t *testing.T) {
-	l := testLivePresence(t)
-	d := Device{MAC: macaddr.MustParse("AA:BB:CC:DD:EE:01"), RouterID: "rt1", Online: true, Band: "5 GHz"}
-	sig := -45
-	d.SignalDbm = &sig
-
-	l.trackDevicePresence([]Device{d}, 1000) // siembra
-	l.trackDevicePresence([]Device{}, 5000)
-	l.trackDevicePresence([]Device{}, 9000)
-	l.trackDevicePresence([]Device{}, 13000) // → offline (1)
-	l.trackDevicePresence([]Device{}, 17000) // sigue sin verse → NO re-emite
-	l.trackDevicePresence([]Device{}, 21000) // sigue sin verse → NO re-emite
-	if n := countDeviceEvents(t, l); n != 1 {
-		t.Fatalf("offline repetido: %d eventos, esperaba 1", n)
-	}
-}
-
-// TestTrackDevicePresenceCableSkip: los dispositivos cableados (FDB) no se
-// rastrean — su presencia no genera eventos de presencia.
-func TestTrackDevicePresenceCableSkip(t *testing.T) {
-	l := testLivePresence(t)
-	d := Device{MAC: macaddr.MustParse("AA:BB:CC:DD:EE:02"), RouterID: "rt1", Online: true, Band: "cable"}
-
-	l.trackDevicePresence([]Device{d}, 1000)
-	l.trackDevicePresence([]Device{}, 5000)
-	l.trackDevicePresence([]Device{}, 9000)
-	l.trackDevicePresence([]Device{}, 13000)
-	if n := countDeviceEvents(t, l); n != 0 {
-		t.Fatalf("cableado: %d eventos, esperaba 0", n)
-	}
-}
-
-// TestTrackDevicePresencePrune reproduce el bug #206: los mapas de presencia
-// crecían sin límite con cada MAC wireless histórica. Tras superar
-// presencePruneAfter ticks sin verse, la MAC debe eliminarse de ambos mapas.
-func TestTrackDevicePresencePrune(t *testing.T) {
-	l := testLivePresence(t)
-	l.presencePruneAfter = 5 // bajar el umbral para el test
-	d := Device{MAC: macaddr.MustParse("AA:BB:CC:DD:EE:03"), RouterID: "rt1", Online: true, Band: "5 GHz"}
-
-	l.trackDevicePresence([]Device{d}, 1000) // siembra (entra en el mapa)
-	if _, ok := l.devicePresence[d.MAC]; !ok {
-		t.Fatal("la MAC debería estar en devicePresence tras sembrar")
-	}
-
-	// Ticks vacíos: supera offlineAfter (3) → offline, y luego pruneAfter (5).
-	for i := 1; i <= 5; i++ {
-		l.trackDevicePresence([]Device{}, int64(i)*1000+1000)
-	}
-
-	l.mu.Lock()
-	_, inPresence := l.devicePresence[d.MAC]
-	_, inMisses := l.presenceMisses[d.MAC]
-	l.mu.Unlock()
-	if inPresence || inMisses {
-		t.Fatalf("tras la poda la MAC debería haber desaparecido de los mapas (presence=%v misses=%v)", inPresence, inMisses)
+		db:       d,
+		presence: newPresenceTracker(),
 	}
 }
 
@@ -181,5 +35,157 @@ func TestMaintenancePurgaDeviceAttrib(t *testing.T) {
 	}
 	if n != 1 {
 		t.Fatalf("device_attrib tras maintenance: %d filas, esperaba 1 (solo la reciente)", n)
+	}
+}
+
+// seededLivePresence crea un Live con el ciclo inicial de arranque ya pasado
+// (siembra vacía) para que los siguientes ticks puedan registrar eventos.
+func seededLivePresence(t *testing.T) *Live {
+	t.Helper()
+	l := testLivePresence(t)
+	l.trackDevicePresence(nil, 1000)
+	return l
+}
+
+// eventRouters devuelve "estado@router" de cada device_event en orden.
+func eventRouters(t *testing.T, l *Live) []string {
+	t.Helper()
+	rows, err := l.db.Query("SELECT state, COALESCE(router_id,'') FROM device_events ORDER BY ts_ms, id")
+	if err != nil {
+		t.Fatalf("leer device_events: %v", err)
+	}
+	defer rows.Close()
+	var out []string
+	for rows.Next() {
+		var state, router string
+		if err := rows.Scan(&state, &router); err != nil {
+			t.Fatalf("scan: %v", err)
+		}
+		out = append(out, state+"@"+router)
+	}
+	return out
+}
+
+// TestTrackDevicePresencePersistsEvents verifica que Live.trackDevicePresence
+// escribe en device_events las transiciones que devuelve presenceTracker
+// (router y estado). Las reglas de decisión se cubren en presence_tracker_test.go.
+func TestTrackDevicePresencePersistsEvents(t *testing.T) {
+	l := seededLivePresence(t)
+
+	mac := macaddr.MustParse("AA:BB:CC:DD:EE:05")
+	sig := -48
+	onAP1 := Device{MAC: mac, RouterID: "ap1", Online: true, Band: "5 GHz", SignalDbm: &sig}
+	onAP2 := Device{MAC: mac, RouterID: "ap2", Online: true, Band: "5 GHz", SignalDbm: &sig}
+
+	l.trackDevicePresence([]Device{onAP1}, 5000)
+	l.trackDevicePresence([]Device{onAP2}, 9000)
+	for ts := int64(13000); ts <= 21000; ts += 4000 {
+		l.trackDevicePresence(nil, ts)
+	}
+
+	want := []string{"online@ap1", "online@ap2", "offline@ap2"}
+	if got := eventRouters(t, l); !reflect.DeepEqual(got, want) {
+		t.Fatalf("eventos = %v, esperaba %v", got, want)
+	}
+}
+
+// routerOf devuelve el RouterID del dispositivo mac en devices ("" si no está).
+func routerOf(devices []Device, mac macaddr.MAC) string {
+	for _, d := range devices {
+		if d.MAC == mac {
+			return d.RouterID
+		}
+	}
+	return ""
+}
+
+// twoAPPolled simula dos APs informando de la misma MAC en un ciclo
+// (ap1 con señal más débil, ap2 con señal más fuerte).
+func twoAPPolled(mac macaddr.MAC) map[string]*routerPolled {
+	return map[string]*routerPolled{
+		"ap1": {cfg: RouterConfig{ID: "ap1", Name: "ap1", Host: "192.168.1.2"},
+			wireless: map[macaddr.MAC]WirelessClient{mac: {SignalDbm: -70, Band: "5 GHz"}}},
+		"ap2": {cfg: RouterConfig{ID: "ap2", Name: "ap2", Host: "192.168.1.3"},
+			wireless: map[macaddr.MAC]WirelessClient{mac: {SignalDbm: -50, Band: "5 GHz"}}},
+	}
+}
+
+// TestBuildDevicesMultiAPKeepsPreviousAP: si dos APs informan del mismo
+// cliente en un ciclo (entrada rancia tras un roam), la atribución no depende
+// del orden del mapa: se queda en el AP anterior mientras siga informando.
+// Si no, el tracker de presencia registraría un online en cada cambio.
+func TestBuildDevicesMultiAPKeepsPreviousAP(t *testing.T) {
+	l := NewLive(nil, openLiveTestDB(t), nil, nil)
+	mac := macaddr.MustParse("AA:BB:CC:DD:EE:21")
+	l.buildDevices(polledWithWireless("ap1", mac.String(), "5 GHz"), "")
+
+	both := twoAPPolled(mac)
+	// Varias pasadas para que el orden aleatorio del mapa pruebe ambos APs primero.
+	for i := 0; i < 20; i++ {
+		if got := routerOf(l.buildDevices(both, ""), mac); got != "ap1" {
+			t.Fatalf("ciclo %d: router = %q, esperaba ap1 (el AP anterior)", i, got)
+		}
+	}
+}
+
+// TestBuildDevicesMultiAPStrongestSignal: sin AP anterior entre los que
+// informan, gana la señal más fuerte, siempre la misma.
+func TestBuildDevicesMultiAPStrongestSignal(t *testing.T) {
+	mac := macaddr.MustParse("AA:BB:CC:DD:EE:22")
+	both := twoAPPolled(mac)
+	// Varias pasadas por el orden aleatorio del mapa; Live nuevo en cada una
+	// para no persistir ap2 en device_attrib como AP anterior.
+	for i := 0; i < 20; i++ {
+		l := NewLive(nil, openLiveTestDB(t), nil, nil)
+		if got := routerOf(l.buildDevices(both, ""), mac); got != "ap2" {
+			t.Fatalf("ciclo %d: router = %q, esperaba ap2 (señal más fuerte)", i, got)
+		}
+	}
+}
+
+// TestPickAssociationSignalOrder verifica la prioridad de pickAssociation: el
+// AP anterior se queda aunque otro tenga mejor señal; sin él gana la señal real
+// más fuerte (nil y 0 significan sin lectura), y a igualdad decide el ID menor.
+func TestPickAssociationSignalOrder(t *testing.T) {
+	sig := func(v int) *int { return &v }
+	cases := []struct {
+		name         string
+		reports      []seenInfo
+		prevRouterID string
+		want         string
+	}{
+		{
+			name:         "AP anterior gana a señal más fuerte",
+			reports:      []seenInfo{{routerID: "ap1", signal: sig(-70)}, {routerID: "ap2", signal: sig(-50)}},
+			prevRouterID: "ap1",
+			want:         "ap1",
+		},
+		{
+			name:    "señal más fuerte",
+			reports: []seenInfo{{routerID: "ap1", signal: sig(-70)}, {routerID: "ap2", signal: sig(-50)}},
+			want:    "ap2",
+		},
+		{
+			name:    "sin señal (0) pierde",
+			reports: []seenInfo{{routerID: "ap1", signal: sig(0)}, {routerID: "ap2", signal: sig(-50)}},
+			want:    "ap2",
+		},
+		{
+			name:    "sin señal (nil) pierde",
+			reports: []seenInfo{{routerID: "ap1", signal: nil}, {routerID: "ap2", signal: sig(-80)}},
+			want:    "ap2",
+		},
+		{
+			name:    "empate por ID",
+			reports: []seenInfo{{routerID: "ap2", signal: sig(-60)}, {routerID: "ap1", signal: sig(-60)}},
+			want:    "ap1",
+		},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			if got := pickAssociation(c.reports, c.prevRouterID).routerID; got != c.want {
+				t.Fatalf("elegido %q, esperaba %q", got, c.want)
+			}
+		})
 	}
 }

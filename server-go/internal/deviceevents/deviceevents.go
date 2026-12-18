@@ -88,13 +88,161 @@ type Interval struct {
 	EndMs    *int64 `json:"endMs"`
 }
 
-// Intervals construye los tramos de presencia de una MAC a partir de
-// device_events (online/offline del poller, #184) fundidos con los
-// AP-STA-CONNECTED de roam_events (#14.5): un CONNECTED en otro router
-// mientras hay tramo abierto cierra ese tramo y abre uno nuevo (roaming).
-// Los eventos se recorren en ascendente; un online en el mismo router que el
-// tramo abierto es no-op (el poller repite online por reconexiones rápidas).
-func Intervals(db *sql.DB, mac macaddr.MAC, sinceMs int64) ([]Interval, error) {
+// ConnectGraceMs es el plazo máximo para confirmar un tramo provisional con un
+// online del poller antes de cerrarlo: cubre lo que puede tardar el poller en
+// ver al cliente tras su CONNECTED en el feed de roaming (ticks de ~30 s más
+// el filtro de MACs de menos de un minuto, #1818), con margen.
+const ConnectGraceMs int64 = 5 * 60 * 1000
+
+const eventConnected = "connected"
+
+// timelineEvent unifica un evento de device_events (online/offline del poller)
+// con un AP-STA-CONNECTED de roam_events para recorrer ambos en orden.
+type timelineEvent struct {
+	ts       int64
+	kind     string // StateOnline | StateOffline | eventConnected
+	routerID string
+}
+
+// mergeTimelineEvents funde las dos listas ascendentes en orden cronológico.
+// A igual timestamp entra primero device_events que roam_events.
+func mergeTimelineEvents(devEv, roamEv []Event) []timelineEvent {
+	merged := make([]timelineEvent, 0, len(devEv)+len(roamEv))
+	i, j := 0, 0
+	for i < len(devEv) || j < len(roamEv) {
+		if j >= len(roamEv) || (i < len(devEv) && devEv[i].TsMs <= roamEv[j].TsMs) {
+			merged = append(merged, timelineEvent{
+				ts:       devEv[i].TsMs,
+				kind:     devEv[i].State,
+				routerID: devEv[i].RouterID,
+			})
+			i++
+		} else {
+			merged = append(merged, timelineEvent{
+				ts:       roamEv[j].TsMs,
+				kind:     eventConnected,
+				routerID: roamEv[j].RouterID,
+			})
+			j++
+		}
+	}
+	return merged
+}
+
+// intervalBuilder acumula los tramos de presencia al aplicar eventos en orden.
+// Si el último tramo en out tiene EndMs == nil, está abierto; si además
+// graceDeadline > 0, es un tramo provisional (abierto solo por un CONNECTED
+// del feed de roaming, a la espera de que un online lo confirme antes de ese
+// plazo).
+type intervalBuilder struct {
+	out           []Interval
+	graceDeadline int64 // > 0 solo mientras hay un tramo provisional abierto
+}
+
+func (b *intervalBuilder) hasOpen() bool {
+	return len(b.out) > 0 && b.out[len(b.out)-1].EndMs == nil
+}
+
+func (b *intervalBuilder) isProvisional() bool {
+	return b.graceDeadline > 0
+}
+
+func (b *intervalBuilder) openConfirmed(routerID string, ts int64) {
+	b.out = append(b.out, Interval{RouterID: routerID, StartMs: ts})
+	b.graceDeadline = 0
+}
+
+func (b *intervalBuilder) openProvisional(routerID string, ts int64) {
+	b.out = append(b.out, Interval{RouterID: routerID, StartMs: ts})
+	b.graceDeadline = ts + ConnectGraceMs
+}
+
+func (b *intervalBuilder) confirm() {
+	b.graceDeadline = 0
+}
+
+func (b *intervalBuilder) closeAt(ts int64) {
+	if !b.hasOpen() {
+		return
+	}
+	b.out[len(b.out)-1].EndMs = &ts
+	b.graceDeadline = 0
+}
+
+func (b *intervalBuilder) movedTo(routerID string) bool {
+	return b.hasOpen() && routerID != "" && b.out[len(b.out)-1].RouterID != routerID
+}
+
+// expireBefore cierra el tramo provisional en su plazo si venció ANTES de ts:
+// un evento que llega justo en graceDeadline aún lo confirma.
+func (b *intervalBuilder) expireBefore(ts int64) {
+	if b.isProvisional() && b.graceDeadline < ts {
+		b.closeAt(b.graceDeadline)
+	}
+}
+
+func (b *intervalBuilder) apply(ev timelineEvent) {
+	b.expireBefore(ev.ts)
+	switch ev.kind {
+	case StateOnline:
+		switch {
+		case !b.hasOpen():
+			b.openConfirmed(ev.routerID, ev.ts)
+		case b.movedTo(ev.routerID):
+			b.closeAt(ev.ts)
+			b.openConfirmed(ev.routerID, ev.ts)
+		default:
+			// Mismo AP (o evento sin AP): si el tramo era provisional,
+			// este online lo confirma; si ya estaba confirmado, es no-op.
+			b.confirm()
+		}
+	case eventConnected:
+		switch {
+		case !b.hasOpen():
+			b.openProvisional(ev.routerID, ev.ts)
+		case b.movedTo(ev.routerID):
+			// Hereda si el tramo anterior estaba confirmado; si seguía
+			// provisional, estrena plazo desde el salto.
+			wasProvisional := b.isProvisional()
+			b.closeAt(ev.ts)
+			if wasProvisional {
+				b.openProvisional(ev.routerID, ev.ts)
+			} else {
+				b.openConfirmed(ev.routerID, ev.ts)
+			}
+		}
+	case StateOffline:
+		b.closeAt(ev.ts)
+	}
+}
+
+// finish cierra el tramo provisional si su plazo ya venció en nowMs; si aún
+// está dentro del plazo se devuelve abierto (EndMs == nil, sin fin futuro).
+func (b *intervalBuilder) finish(nowMs int64) []Interval {
+	if b.isProvisional() && b.graceDeadline <= nowMs {
+		b.closeAt(b.graceDeadline)
+	}
+	return b.out
+}
+
+// Intervals construye los tramos de presencia de una MAC desde sinceMs, vistos
+// en el instante nowMs, fundiendo device_events (online/offline del poller,
+// #184) con los AP-STA-CONNECTED de roam_events (#14.5).
+//
+// Reglas sobre el tramo abierto:
+//   - Si el último estado previo a sinceMs era online (#1493), se arrastra un
+//     tramo confirmado abierto desde sinceMs.
+//   - Un online abre un tramo confirmado; en otro AP cierra el anterior y abre
+//     uno nuevo; en el mismo AP confirma un tramo provisional (o es no-op).
+//   - Un CONNECTED sin tramo abierto abre un tramo provisional: el poller va
+//     por detrás del feed, así que un online en <= ConnectGraceMs lo confirma.
+//     Si el plazo vence antes del siguiente evento o de nowMs, el tramo se
+//     cierra en ese plazo; si nowMs aún no lo alcanza, se devuelve abierto.
+//   - Un CONNECTED en otro AP parte el tramo abierto y hereda si estaba
+//     confirmado (si seguía provisional, estrena plazo).
+//   - Un offline cierra el tramo abierto.
+//   - Un online o CONNECTED sin router nunca parte un tramo.
+func Intervals(db *sql.DB, mac macaddr.MAC, sinceMs, nowMs int64) ([]Interval, error) {
 	devEv, err := listEventsAsc(db, mac, sinceMs)
 	if err != nil {
 		return nil, err
@@ -103,51 +251,19 @@ func Intervals(db *sql.DB, mac macaddr.MAC, sinceMs int64) ([]Interval, error) {
 	if err != nil {
 		return nil, err
 	}
-	out := []Interval{}
-	curIdx := -1 // índice del tramo abierto en out (-1 = ninguno)
+	b := intervalBuilder{out: []Interval{}}
 	// #1493: un cliente que ya estaba online ANTES de la ventana no tiene
 	// eventos dentro de ella, así que su timeline salía vacío aunque llevara
 	// días conectado (la mayoría de equipos fijos). Si su último estado previo
 	// es online, el tramo entra abierto en sinceMs y los eventos de dentro lo
 	// cierran o lo parten con normalidad.
 	if st, router, ok := lastStateBefore(db, mac, sinceMs); ok && st == StateOnline {
-		out = append(out, Interval{RouterID: router, StartMs: sinceMs})
-		curIdx = 0
+		b.openConfirmed(router, sinceMs)
 	}
-	closeAt := func(ts int64) {
-		if curIdx >= 0 {
-			out[curIdx].EndMs = &ts
-			curIdx = -1
-		}
+	for _, ev := range mergeTimelineEvents(devEv, roamEv) {
+		b.apply(ev)
 	}
-	i, j := 0, 0
-	for i < len(devEv) || j < len(roamEv) {
-		var ts int64
-		var kind string // "online" | "offline" | "connected"
-		var router string
-		switch {
-		case j >= len(roamEv) || (i < len(devEv) && devEv[i].TsMs <= roamEv[j].TsMs):
-			ts, kind, router = devEv[i].TsMs, devEv[i].State, devEv[i].RouterID
-			i++
-		default:
-			ts, kind, router = roamEv[j].TsMs, "connected", roamEv[j].RouterID
-			j++
-		}
-		switch kind {
-		case StateOnline, "connected":
-			if curIdx < 0 {
-				out = append(out, Interval{RouterID: router, StartMs: ts})
-				curIdx = len(out) - 1
-			} else if router != "" && out[curIdx].RouterID != router {
-				closeAt(ts)
-				out = append(out, Interval{RouterID: router, StartMs: ts})
-				curIdx = len(out) - 1
-			}
-		case StateOffline:
-			closeAt(ts)
-		}
-	}
-	return out, nil
+	return b.finish(nowMs), nil
 }
 
 // lastStateBefore: último estado de presencia del cliente ANTES de sinceMs
