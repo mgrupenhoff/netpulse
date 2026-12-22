@@ -9,7 +9,9 @@
 // Solución: una vez por tick se fusionan los uplinks de override, LLDP y FDB
 // (mergeUplinks, sin ciclos) en un árbol con raíz en el gateway, y cada boca
 // de cada unidad se clasifica en raíz (subida), interior de bajada (lleva a
-// una unidad descendiente) u hoja. La clasificación se recuerda entre ticks
+// una unidad descendiente), enlace (lleva a otra unidad, sin saber hacia dónde)
+// u hoja. Un sitio remoto no comparte L2 con el gateway: su árbol nace en la
+// unidad que enruta su LAN (remoteSiteRoots). La clasificación se recuerda entre ticks
 // (portRoleMemo) porque las entradas FDB de las propias unidades caducan. Con
 // ella, resolveWiredFdb prefiere la boca hoja a la interior y la unidad más
 // profunda, e inferTopologyWithGraph no infiere switches en un uplink.
@@ -19,6 +21,7 @@ import (
 	"iter"
 	"maps"
 	"slices"
+	"strings"
 	"time"
 
 	"github.com/gnacho/netpulse/agent/macaddr"
@@ -40,13 +43,15 @@ type fleetGraph struct {
 	wired          map[macaddr.MAC]fdbAttachment // MAC de cliente -> anclaje cableado ganador del tick (resolveWiredFdb)
 }
 
-// portRole: hacia dónde lleva un puerto del router dentro de la flota.
+// portRole: hacia dónde lleva un puerto del router dentro de la flota. Los
+// valores van de menor a mayor precedencia cuando la evidencia discrepa.
 type portRole uint8
 
 const (
 	roleLeaf portRole = iota // dispositivos finales, quizá tras un switch (valor cero)
-	roleRoot                 // subida: lleva hacia el gateway
+	roleLink                 // lleva a otra unidad, pero sin camino al gateway no se sabe si sube o baja
 	roleDown                 // interior de bajada: lleva a una unidad descendiente
+	roleRoot                 // subida: lleva hacia el gateway
 )
 
 // portRoles: routerID -> puerto -> rol. Cada puerto tiene un solo rol, así que
@@ -88,8 +93,8 @@ type rememberedRole struct {
 type portRoleMemo map[string]map[string]rememberedRole
 
 // update aplica los roles frescos de un router. Un puerto raíz fresco
-// sustituye a los recordados, así un uplink recableado se mueve. La evidencia
-// de bajada nunca degrada un puerto raíz.
+// sustituye a los recordados, así un uplink recableado se mueve. Fuera de eso,
+// la evidencia fresca nunca degrada un rol recordado de mayor precedencia.
 func (m portRoleMemo) update(routerID string, fresh map[string]portRole, nowMs int64) {
 	if len(fresh) == 0 {
 		return
@@ -107,7 +112,7 @@ func (m portRoleMemo) update(routerID string, fresh map[string]portRole, nowMs i
 		}
 	}
 	for port, role := range fresh {
-		if role == roleRoot || ports[port].role != roleRoot {
+		if role >= ports[port].role {
 			ports[port] = rememberedRole{role, nowMs}
 		}
 	}
@@ -145,8 +150,11 @@ func (m portRoleMemo) roles() portRoles {
 	return out
 }
 
-func (fg *fleetGraph) isRootPort(routerID, port string) bool {
-	return fg.roles.role(routerID, port) == roleRoot
+// isTransitPort indica si lo que se aprende en el puerto está de paso y no dice
+// de qué unidad cuelga: un puerto raíz o un enlace de dirección desconocida.
+func (fg *fleetGraph) isTransitPort(routerID, port string) bool {
+	role := fg.roles.role(routerID, port)
+	return role == roleRoot || role == roleLink
 }
 
 func (fg *fleetGraph) isDownPort(routerID, port string) bool {
@@ -208,15 +216,14 @@ func (fg *fleetGraph) blindBranchPorts(polled map[string]*routerPolled) map[rout
 }
 
 // attachmentAt: el anclaje que ofrece la boca port de routerID a un cliente
-// cableado, o false si esa boca no ancla clientes: su puerto raíz, la wan, un
+// cableado, o false si esa boca no ancla clientes: una de tránsito, la wan, un
 // backhaul bat* (#2154: las MACs que aprende vienen de nodos remotos de la
 // malla BATMAN) o una boca interior bloqueada (blindBranchPorts).
 func (fg *fleetGraph) attachmentAt(routerID, port string, blocked map[routerPort]bool) (fdbAttachment, bool) {
-	role := fg.roles.role(routerID, port)
-	if port == "" || port == "wan" || role == roleRoot || isBatadvBackhaulPort(port) {
+	if port == "" || port == "wan" || fg.isTransitPort(routerID, port) || isBatadvBackhaulPort(port) {
 		return fdbAttachment{}, false
 	}
-	leaf := role != roleDown
+	leaf := !fg.isDownPort(routerID, port)
 	if !leaf && blocked[routerPort{routerID, port}] {
 		return fdbAttachment{}, false
 	}
@@ -452,8 +459,9 @@ func (l *Live) fleetOwners(polled map[string]*routerPolled, ids []string, router
 }
 
 // classifyFreshPortRoles clasifica, a partir del FDB y del árbol de uplinks de
-// un tick, los puertos raíz (subida) e interiores de bajada de cada unidad. Un
-// puerto raíz nunca queda como de bajada.
+// un tick, los puertos raíz (subida), interiores de bajada y enlaces sin
+// dirección de cada unidad. Si la evidencia de un puerto discrepa, gana el rol
+// de mayor precedencia.
 func classifyFreshPortRoles(polled map[string]*routerPolled, ids []string, gwID string, parent map[string]topoParent, ownerOf map[macaddr.MAC]string) portRoles {
 	fresh := portRoles{}
 	for _, u := range ids {
@@ -462,31 +470,71 @@ func classifyFreshPortRoles(polled map[string]*routerPolled, ids []string, gwID 
 			continue
 		}
 		roles := map[string]portRole{}
-		if cp := parent[u].childPort; cp != "" && u != gwID {
-			roles[cp] = roleRoot
+		mark := func(port string, role portRole) {
+			if port != "" && role > roles[port] {
+				roles[port] = role
+			}
+		}
+		if u != gwID {
+			mark(parent[u].childPort, roleRoot)
 		}
 		for _, ev := range parent {
-			if ev.parent == u && ev.port != "" && roles[ev.port] != roleRoot {
-				roles[ev.port] = roleDown
+			if ev.parent == u {
+				mark(ev.port, roleDown)
 			}
 		}
+		_, anchored := uplinkHops(gwID, u, parent)
 		for mac, port := range p.fdb {
-			if port == "" {
-				continue
-			}
 			switch owner := ownerOf[mac]; {
+			case owner == "" || owner == u:
 			case u != gwID && isAncestor(parent, gwID, owner, u):
-				roles[port] = roleRoot
-			case roles[port] != roleRoot && isAncestor(parent, gwID, u, owner):
+				mark(port, roleRoot)
+			case isAncestor(parent, gwID, u, owner):
 				// Solo la MAC de un descendiente hace que un puerto sea de
 				// bajada; la de un hermano o primo es tránsito que llega por el
 				// uplink de u.
-				roles[port] = roleDown
+				mark(port, roleDown)
+			case !anchored:
+				// Sin camino al gateway el árbol no dice quién está encima de
+				// quién, pero la boca lleva a otra unidad: no es una hoja.
+				mark(port, roleLink)
 			}
 		}
 		fresh[u] = roles
 	}
 	return fresh
+}
+
+// remoteSiteRoots devuelve, ordenadas, las unidades por las que entra cada sitio
+// remoto (#2269): la única del sitio que declara una LAN. Con varias no se elige
+// ninguna, porque un AP también puede declarar la LAN a la que pertenece. Como
+// en el mapa (#2438), sin sitio en el gateway no hay sitios remotos.
+func remoteSiteRoots(polled map[string]*routerPolled, gwID string) []string {
+	siteOf := func(id string) string {
+		if p := polled[id]; p != nil {
+			return strings.TrimSpace(p.cfg.Site)
+		}
+		return ""
+	}
+	home := siteOf(gwID)
+	if home == "" {
+		return nil
+	}
+	routing := map[string][]string{} // sitio -> unidades con LAN
+	for _, id := range polledIDs(polled) {
+		site := siteOf(id)
+		if site != "" && site != home && lanSubnetOf(polled[id].networks) != "" {
+			routing[site] = append(routing[site], id)
+		}
+	}
+	var roots []string
+	for _, ids := range routing {
+		if len(ids) == 1 {
+			roots = append(roots, ids[0])
+		}
+	}
+	slices.Sort(roots)
+	return roots
 }
 
 // buildFleetGraph construye el árbol dirigido de la flota y clasifica los
@@ -524,6 +572,14 @@ func (l *Live) buildFleetGraph(polled map[string]*routerPolled, routerList []Rou
 	// profundidad queda desconocida y las unidades cableadas en él caen al gateway.
 	lldpEv := fleetLldpEvidence(polled, gwID)
 	seedDepth := uplinkDepths(gwID, ids, lldpEv)
+	// La raíz de un sitio remoto tampoco tiene padre por FDB: nadie del L2 del
+	// gateway la aprende. Con su profundidad sembrada, el resto del sitio cuelga
+	// de ella.
+	for _, id := range remoteSiteRoots(polled, gwID) {
+		if _, known := seedDepth[id]; !known {
+			seedDepth[id] = 1
+		}
+	}
 	// MACs registradas (routers.mac): permiten a fleetFdbEvidence anclar
 	// unidades sin bridge MAC utilizable (DSM: docker0 en bridgeDetect, sin
 	// lldpd) desde el FDB del switch que aprende su NIC (p. ej. NAS en xg4).

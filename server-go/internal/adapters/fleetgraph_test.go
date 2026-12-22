@@ -513,7 +513,7 @@ func TestFleetGraphStaleOverrideCycle(t *testing.T) {
 	if got := fg.parent["sat"].parent; got != "base" {
 		t.Errorf("padre de sat = %q, esperaba base", got)
 	}
-	if fg.isRootPort("base", "lan3") || !fg.isDownPort("base", "lan3") {
+	if !fg.isDownPort("base", "lan3") {
 		t.Errorf("base lan3 debe ser puerto de bajada, roles = %v", fg.roles["base"])
 	}
 
@@ -863,7 +863,7 @@ func TestInferTopologyLeafSwitchSkipsFleetRootPort(t *testing.T) {
 		},
 	}
 	fg := l.buildFleetGraph(polled2, nil, nil, t0+10_000)
-	if !fg.isRootPort("sw", "Port 1") {
+	if fg.roles.role("sw", "Port 1") != roleRoot {
 		t.Fatalf("sw/Port 1 debería seguir marcado como puerto raíz en fg, obtuve %+v", fg.roles["sw"])
 	}
 
