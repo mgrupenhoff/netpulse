@@ -668,8 +668,7 @@ type Live struct {
 	// sí mismo (wireless/FDB/ARP).
 	fdbMemo map[macaddr.MAC]fdbPortMemo
 
-	// portRoleMemo (#694): puertos raíz (subida) e interiores de bajada por
-	// router, conservados entre ticks mientras caducan las entradas FDB de las
+	// portRoleMemo (#694): roles de puerto (portRole) por router, conservados entre ticks mientras caducan las entradas FDB de las
 	// propias unidades.
 	portRoleMemo portRoleMemo
 
@@ -5813,7 +5812,7 @@ func (l *Live) buildOverview(ctx context.Context) (*Overview, error) {
 		}
 		return w.Items, len(w.Items), true
 	})
-	topo := BuildTopoSemantics(routerList, devices, wgStats, distNodes, wan.Gateway, fg.parent, fg.parentSrc) // SPEC-65 D65-3 + #1042/#1051/#1279/#1321
+	topo := BuildTopoSemantics(routerList, devices, wgStats, distNodes, wan.Gateway, fg.uplinks, fg.uplinkSrc) // SPEC-65 D65-3 + #1042/#1051/#1279/#1321
 	// #1374: retirar de la lista que ve el frontend los distnodes absorbidos
 	// como sombra de un switch gestionado. Slice NUEVO: filtrar in situ
 	// reescribe el backing array compartido y duplica el último (#1378).
@@ -5833,7 +5832,7 @@ func (l *Live) buildOverview(ctx context.Context) (*Overview, error) {
 	fillUplinkSpeeds(polled, distNodes, topo.Links)
 	fillWiredSpeeds(polled, distNodes, topo.Links) // #1384
 	// #1429/#1471: la boca del hijo sale de los uplinks ya fusionados en el grafo.
-	fillUplinkSpeedsFromChild(polled, fg.parent, topo.Links)
+	fillUplinkSpeedsFromChild(polled, fg.uplinks, topo.Links)
 	// #2450: señales de las subnotas WAN y WiFi, que hasta ahora salían a 100
 	// fijo porque computeHealth no recibía nada con lo que juzgarlas. Los
 	// "known" se leen del polled del gateway y NO del WAN ya montado: ahí el

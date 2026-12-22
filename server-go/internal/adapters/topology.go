@@ -481,11 +481,10 @@ func claimSwitchFdbClients(polled map[string]*routerPolled, devices []Device, di
 // inferTopologyWithGraph enriquece devices con Port/AttachTo e infiere los
 // DistributionNode del FDB sondeado. `polled` lleva fdb (MAC→puerto, ya
 // filtrado a lanN/wan por parseBridgeFdb) y brMac por router.
-// Se saltan los puertos de tránsito de fg. Una unidad no gateway solo infiere un
-// switch si es AgentOnly o si fg autoriza el puerto (canInferSwitch: puerto
-// de bajada, o cualquier puerto no raíz cuando ya se conoce el puerto raíz de
-// la unidad). Con un &fleetGraph{} vacío no se salta nada y solo el gateway (y
-// las unidades AgentOnly) infieren switches.
+// Se saltan los puertos que no anclan clientes según fg. Una unidad no gateway
+// solo infiere un switch si es AgentOnly o si fg autoriza el puerto
+// (canInferSwitch). Con un &fleetGraph{} vacío no se salta nada y solo el
+// gateway (y las unidades AgentOnly) infieren switches.
 func inferTopologyWithGraph(polled map[string]*routerPolled, devices []Device, fg *fleetGraph) ([]Device, []DistributionNode) {
 	byMAC := make(map[macaddr.MAC]int, len(devices))
 	for i, d := range devices {
@@ -544,7 +543,7 @@ func inferTopologyWithGraph(polled map[string]*routerPolled, devices []Device, f
 		ports := slices.Sorted(maps.Keys(byPort))
 
 		for _, port := range ports {
-			if fg.isTransitPort(routerID, port) {
+			if fg.anchorsNoClients(routerID, port) {
 				continue
 			}
 			if lldpHandled[routerID][port] {
@@ -709,8 +708,8 @@ func inferTopologyWithGraph(polled map[string]*routerPolled, devices []Device, f
 			byPort := fdbByPort(p.fdb)
 			ports := slices.Sorted(maps.Keys(byPort))
 			for _, port := range ports {
-				if port == rootPort || fg.isTransitPort(switchID, port) {
-					continue // raíz del switch (FDB del gateway) o tránsito (grafo de flota)
+				if port == rootPort || fg.anchorsNoClients(switchID, port) {
+					continue // uplink del switch o enlace entre unidades
 				}
 				if lldpHandled[switchID][port] {
 					continue
