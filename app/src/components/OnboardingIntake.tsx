@@ -1,14 +1,10 @@
-import { useEffect, useState } from 'react'
+import { useCallback, useEffect, useRef, useState } from 'react'
 import { useTranslation } from 'react-i18next'
-import type { LucideIcon } from 'lucide-react'
-import { ICON_OVERRIDES } from '@/components/DeviceRow'
 import { IconPicker } from '@/components/IconPicker'
+import { EvidenceSections } from '@/components/identify/EvidenceSections'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
-import {
-  Sheet,
-  SheetContent,
-} from '@/components/ui/sheet'
+import { Sheet, SheetContent } from '@/components/ui/sheet'
 import { fetchJson } from '@/lib/utils'
 import type { ClientDevice } from '@/pages/devices-data'
 
@@ -22,10 +18,12 @@ export interface OnboardingIntakeProps {
   onSaved: (outcome: 'identified' | 'dismissed') => void
 }
 
-// Alta guiada de un dispositivo desconocido (#772): nombre (known_macs, que
-// además silencia la alerta first-seen), icono (device_overrides) y reserva
-// DHCP opcional (mismo endpoint y plan dry-run que DeviceEditSheet, #754).
-// "Dejar como anónimo" llama a /api/onboarding/dismiss: silencia sin nombrar.
+// Alta guiada de un dispositivo desconocido (#772): muestra la evidencia de
+// identificación (MAC anterior, presencia, ausencias compartidas) y guarda
+// nombre (known_macs, que además silencia la alerta first-seen), icono
+// (device_overrides) y reserva DHCP opcional (mismo endpoint y plan dry-run
+// que DeviceEditSheet, #754). "Dejar como anónimo" llama a
+// /api/onboarding/dismiss: silencia sin nombrar.
 export function OnboardingIntake({ open, device, isDemo, onClose, onSaved }: OnboardingIntakeProps) {
   const { t } = useTranslation()
   const [name, setName] = useState('')
@@ -37,21 +35,30 @@ export function OnboardingIntake({ open, device, isDemo, onClose, onSaved }: Onb
   const [plan, setPlan] = useState<{ host: string; apply: string[]; rollback: string[] } | null>(null)
   const [planRun, setPlanRun] = useState<null | (() => Promise<void>)>(null)
   const [planBusy, setPlanBusy] = useState(false)
+  const nameEditedRef = useRef(false)
+  const deviceRef = useRef(device)
+  deviceRef.current = device
+  const deviceMac = device?.mac ?? null
 
+  // Reiniciamos el formulario solo al abrir o cambiar de MAC para que los
+  // refrescos periódicos de la lista no borren lo que el usuario escribe.
   useEffect(() => {
-    setName(device && device.name !== device.mac ? device.name : '')
-    setIcon(device?.iconOverride ?? '')
+    const current = deviceRef.current
+    nameEditedRef.current = false
+    setName(current && current.name !== current.mac ? current.name : '')
+    setIcon(current?.iconOverride ?? '')
     setReserve(false)
-    setIp(device?.ip ?? '')
+    setIp(current?.ip ?? '')
     setError(null)
     setPlan(null)
     setPlanRun(null)
-  }, [device])
+  }, [open, deviceMac])
+
+  const handleSuggestName = useCallback((suggested: string) => {
+    if (!nameEditedRef.current) setName((cur) => (cur === '' ? suggested : cur))
+  }, [])
 
   if (!device) return null
-
-  const PreviewIcon = ((icon ? ICON_OVERRIDES[icon] : null) ?? ICON_OVERRIDES['help-circle']) as LucideIcon
-  const nameless = device.name === device.mac
 
   const applyReservation = async (): Promise<boolean> => {
     const res = await fetchJson(`/api/devices/${encodeURIComponent(device.mac)}/reservation`, {
@@ -97,12 +104,10 @@ export function OnboardingIntake({ open, device, isDemo, onClose, onSaved }: Onb
       // 3) Reserva DHCP opcional, con plan dry-run (#754) si aplica.
       if (reserve && ip) {
         const path = `/api/devices/${encodeURIComponent(device.mac)}/reservation`
-        const body = { ip }
-        const sep = '?'
-        const planned = await fetchJson<{ host?: string; apply?: string[]; rollback?: string[] }>(path + sep + 'dry_run=1', {
+        const planned = await fetchJson<{ host?: string; apply?: string[]; rollback?: string[] }>(`${path}?dry_run=1`, {
           method: 'PUT',
           headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify(body),
+          body: JSON.stringify({ ip }),
         })
         if (planned.ok && planned.data) {
           setPlan({ host: planned.data.host ?? '', apply: planned.data.apply ?? [], rollback: planned.data.rollback ?? [] })
@@ -145,30 +150,20 @@ export function OnboardingIntake({ open, device, isDemo, onClose, onSaved }: Onb
 
   return (
     <Sheet open={open} onOpenChange={(v) => !v && onClose()}>
-      <SheetContent side="right" className="w-full sm:max-w-md">
-        <div className="flex flex-col gap-5 overflow-y-auto px-4 py-2">
+      <SheetContent side="right" className="w-full sm:max-w-lg">
+        <div className="flex flex-col gap-4 overflow-y-auto px-4 py-2">
           <div>
             <h2 className="text-lg font-semibold text-text-primary">{t('devices.onboarding.title')}</h2>
             <p className="mt-1 text-caption text-text-muted">{t('devices.onboarding.subtitle')}</p>
           </div>
 
-          {/* Vista previa */}
-          <div className="flex items-center gap-3 rounded-xl border border-border bg-elevated/50 p-3">
-            <div className="flex h-12 w-12 shrink-0 items-center justify-center rounded-xl bg-elevated text-text-secondary">
-              <PreviewIcon className="h-6 w-6" strokeWidth={1.75} />
-            </div>
-            <div className="min-w-0">
-              <div className="truncate text-sm font-medium text-text-primary">
-                {nameless ? t('devices.onboarding.unknownName') : device.name}
-              </div>
-              <div className="truncate font-mono text-caption text-text-muted">{device.mac}</div>
-              <div className="truncate text-caption text-text-muted">
-                {[device.band !== 'cable' ? device.band : null, device.signalDbm != null ? `${device.signalDbm} dBm` : null]
-                  .filter(Boolean)
-                  .join(' · ')}
-              </div>
-            </div>
-          </div>
+          <EvidenceSections
+            open={open}
+            device={device}
+            icon={icon}
+            isDemo={isDemo}
+            onSuggestName={handleSuggestName}
+          />
 
           {/* Nombre */}
           <div className="space-y-2">
@@ -178,7 +173,10 @@ export function OnboardingIntake({ open, device, isDemo, onClose, onSaved }: Onb
             <Input
               id="onboarding-name"
               value={name}
-              onChange={(e) => setName(e.target.value)}
+              onChange={(e) => {
+                nameEditedRef.current = true
+                setName(e.target.value)
+              }}
               placeholder={t('devices.onboarding.namePlaceholder')}
               disabled={busy}
               className="h-9 rounded-lg border-border bg-elevated text-sm text-text-primary placeholder:text-text-muted focus-visible:border-accent/50"
@@ -204,15 +202,13 @@ export function OnboardingIntake({ open, device, isDemo, onClose, onSaved }: Onb
               />
             </label>
             {reserve && (
-              <div className="flex items-center gap-2">
-                <Input
-                  value={ip}
-                  onChange={(e) => setIp(e.target.value)}
-                  placeholder={device.ip}
-                  disabled={busy}
-                  className="h-9 rounded-lg border-border bg-elevated font-mono text-sm text-text-primary placeholder:text-text-muted focus-visible:border-accent/50"
-                />
-              </div>
+              <Input
+                value={ip}
+                onChange={(e) => setIp(e.target.value)}
+                placeholder={device.ip}
+                disabled={busy}
+                className="h-9 rounded-lg border-border bg-elevated font-mono text-sm text-text-primary placeholder:text-text-muted focus-visible:border-accent/50"
+              />
             )}
             <p className="text-caption text-text-muted">{t('devices.onboarding.reserveHint')}</p>
           </div>

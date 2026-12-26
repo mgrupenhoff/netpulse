@@ -288,7 +288,7 @@ func (s *server) handlePresenceWeekReport(w http.ResponseWriter, r *http.Request
 	}
 	clientsWithData := 0
 	for _, mac := range macs {
-		ivs, err := deviceevents.Intervals(s.db.DB, mac, since, nowMs)
+		ivs, err := deviceevents.Intervals(r.Context(), s.db.DB, mac, since, nowMs)
 		if err != nil {
 			continue
 		}

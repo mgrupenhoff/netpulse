@@ -7,6 +7,7 @@
 package deviceevents
 
 import (
+	"context"
 	"database/sql"
 
 	"github.com/gnacho/netpulse/agent/macaddr"
@@ -225,13 +226,13 @@ func (b *intervalBuilder) finish(nowMs int64) []Interval {
 	return b.out
 }
 
-// Intervals construye los tramos de presencia de una MAC desde sinceMs, vistos
-// en el instante nowMs, fundiendo device_events (online/offline del poller,
-// #184) con los AP-STA-CONNECTED de roam_events (#14.5).
+// BuildIntervals construye los tramos de presencia de una MAC, vistos en el
+// instante nowMs, fundiendo los eventos de estado (device_events) con los
+// AP-STA-CONNECTED (roam_events), ambos en orden ascendente por timestamp.
 //
 // Reglas sobre el tramo abierto:
-//   - Si el último estado previo a sinceMs era online (#1493), se arrastra un
-//     tramo confirmado abierto desde sinceMs.
+//   - Si openAt > 0, el cliente ya estaba online antes de la ventana (#1493): se
+//     arrastra un tramo confirmado abierto desde openAt sobre openRouter.
 //   - Un online abre un tramo confirmado; en otro AP cierra el anterior y abre
 //     uno nuevo; en el mismo AP confirma un tramo provisional (o es no-op).
 //   - Un CONNECTED sin tramo abierto abre un tramo provisional: el poller va
@@ -242,34 +243,48 @@ func (b *intervalBuilder) finish(nowMs int64) []Interval {
 //     confirmado (si seguía provisional, estrena plazo).
 //   - Un offline cierra el tramo abierto.
 //   - Un online o CONNECTED sin router nunca parte un tramo.
-func Intervals(db *sql.DB, mac macaddr.MAC, sinceMs, nowMs int64) ([]Interval, error) {
-	devEv, err := listEventsAsc(db, mac, sinceMs)
-	if err != nil {
-		return nil, err
-	}
-	roamEv, err := listConnectedAsc(db, mac, sinceMs)
-	if err != nil {
-		return nil, err
-	}
+func BuildIntervals(devEv, roamConnected []Event, openAt int64, openRouter string, nowMs int64) []Interval {
 	b := intervalBuilder{out: []Interval{}}
+	if openAt > 0 {
+		b.openConfirmed(openRouter, openAt)
+	}
+	for _, ev := range mergeTimelineEvents(devEv, roamConnected) {
+		b.apply(ev)
+	}
+	return b.finish(nowMs)
+}
+
+// Intervals construye los tramos de presencia de una MAC a partir de
+// device_events (online/offline del poller, #184) fundidos con los
+// AP-STA-CONNECTED de roam_events (#14.5). Las reglas están en BuildIntervals.
+func Intervals(ctx context.Context, db *sql.DB, mac macaddr.MAC, sinceMs, nowMs int64) ([]Interval, error) {
+	devEv, err := ListStateEventsAsc(ctx, db, mac, sinceMs)
+	if err != nil {
+		return nil, err
+	}
+	roamEv, err := ListConnectedAsc(ctx, db, mac, sinceMs)
+	if err != nil {
+		return nil, err
+	}
+	var openAt int64
+	var openRouter string
 	// #1493: un cliente que ya estaba online ANTES de la ventana no tiene
 	// eventos dentro de ella, así que su timeline salía vacío aunque llevara
 	// días conectado (la mayoría de equipos fijos). Si su último estado previo
 	// es online, el tramo entra abierto en sinceMs y los eventos de dentro lo
 	// cierran o lo parten con normalidad.
-	if st, router, ok := lastStateBefore(db, mac, sinceMs); ok && st == StateOnline {
-		b.openConfirmed(router, sinceMs)
+	if st, router, ok := LastStateBefore(ctx, db, mac, sinceMs); ok && st == StateOnline {
+		openAt = sinceMs
+		openRouter = router
 	}
-	for _, ev := range mergeTimelineEvents(devEv, roamEv) {
-		b.apply(ev)
-	}
-	return b.finish(nowMs), nil
+	return BuildIntervals(devEv, roamEv, openAt, openRouter, nowMs), nil
 }
 
-// lastStateBefore: último estado de presencia del cliente ANTES de sinceMs
-// (#1493). Sirve para saber si el tramo abierto viene de antes de la ventana.
-func lastStateBefore(db *sql.DB, mac macaddr.MAC, sinceMs int64) (state, routerID string, ok bool) {
-	err := db.QueryRow(
+// LastStateBefore devuelve el último estado de presencia del cliente ANTES de
+// sinceMs (#1493). Sirve para saber si el cliente ya estaba online al abrir la
+// ventana.
+func LastStateBefore(ctx context.Context, db *sql.DB, mac macaddr.MAC, sinceMs int64) (state, routerID string, ok bool) {
+	err := db.QueryRowContext(ctx,
 		`SELECT state, COALESCE(router_id,'') FROM device_events
 		 WHERE mac = ? AND ts_ms < ? ORDER BY ts_ms DESC LIMIT 1`,
 		mac, sinceMs).Scan(&state, &routerID)
@@ -279,9 +294,10 @@ func lastStateBefore(db *sql.DB, mac macaddr.MAC, sinceMs int64) (state, routerI
 	return state, routerID, true
 }
 
-// listEventsAsc devuelve los device_events de la MAC en ascendente.
-func listEventsAsc(db *sql.DB, mac macaddr.MAC, sinceMs int64) ([]Event, error) {
-	rows, err := db.Query(`SELECT ts_ms, COALESCE(router_id,''), state FROM device_events
+// ListStateEventsAsc devuelve los device_events de la MAC desde sinceMs en
+// orden ascendente por timestamp.
+func ListStateEventsAsc(ctx context.Context, db *sql.DB, mac macaddr.MAC, sinceMs int64) ([]Event, error) {
+	rows, err := db.QueryContext(ctx, `SELECT ts_ms, COALESCE(router_id,''), state FROM device_events
 		WHERE mac = ? AND ts_ms >= ? ORDER BY ts_ms ASC`, mac, sinceMs)
 	if err != nil {
 		return nil, err
@@ -289,19 +305,22 @@ func listEventsAsc(db *sql.DB, mac macaddr.MAC, sinceMs int64) ([]Event, error) 
 	defer rows.Close()
 	out := []Event{}
 	for rows.Next() {
-		var ev Event
+		ev := Event{MAC: mac}
 		if err := rows.Scan(&ev.TsMs, &ev.RouterID, &ev.State); err == nil {
 			out = append(out, ev)
 		}
 	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
 	return out, nil
 }
 
-// listConnectedAsc devuelve los roam_events 'connected' de la MAC en
+// ListConnectedAsc devuelve los roam_events 'connected' de la MAC en
 // ascendente (el feed hostapd/DAWN tiene la MAC tal cual la loguea hostapd:
 // mayúsculas con ':').
-func listConnectedAsc(db *sql.DB, mac macaddr.MAC, sinceMs int64) ([]Event, error) {
-	rows, err := db.Query(`SELECT ts_ms, router_id FROM roam_events
+func ListConnectedAsc(ctx context.Context, db *sql.DB, mac macaddr.MAC, sinceMs int64) ([]Event, error) {
+	rows, err := db.QueryContext(ctx, `SELECT ts_ms, router_id FROM roam_events
 		WHERE mac = ? AND type = 'connected' AND ts_ms >= ? ORDER BY ts_ms ASC`, mac, sinceMs)
 	if err != nil {
 		return nil, err
@@ -309,10 +328,13 @@ func listConnectedAsc(db *sql.DB, mac macaddr.MAC, sinceMs int64) ([]Event, erro
 	defer rows.Close()
 	out := []Event{}
 	for rows.Next() {
-		var ev Event
+		ev := Event{MAC: mac, State: eventConnected}
 		if err := rows.Scan(&ev.TsMs, &ev.RouterID); err == nil {
 			out = append(out, ev)
 		}
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
 	}
 	return out, nil
 }
@@ -358,9 +380,9 @@ func HasAttribution(db *sql.DB, sinceMs int64) bool {
 }
 
 // CountConnects cuenta los eventos 'connected' de una MAC en la ventana.
-func CountConnects(db *sql.DB, mac macaddr.MAC, sinceMs int64) (int, error) {
+func CountConnects(ctx context.Context, db *sql.DB, mac macaddr.MAC, sinceMs int64) (int, error) {
 	var n int
-	err := db.QueryRow(`SELECT COUNT(*) FROM roam_events
+	err := db.QueryRowContext(ctx, `SELECT COUNT(*) FROM roam_events
 		WHERE mac = ? AND type = 'connected' AND ts_ms >= ?`, mac, sinceMs).Scan(&n)
 	return n, err
 }

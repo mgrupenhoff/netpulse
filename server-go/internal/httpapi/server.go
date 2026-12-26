@@ -475,6 +475,7 @@ func NewHandlerWithBoot(d Deps) (http.Handler, func()) {
 	// roaming de la flota (lectura: mismo nivel que /api/devices/{mac}/traffic);
 	// la retención configurable de los eventos crudos es admin.
 	mux.HandleFunc("GET /api/devices/{mac}/presence", s.handleDevicePresence)
+	mux.HandleFunc("GET /api/devices/{mac}/identify", s.handleDeviceIdentify)
 	mux.HandleFunc("GET /api/presence/roaming", s.handlePresenceRoaming)
 	mux.Handle("GET /api/settings/presence", auth.RequireAdmin(http.HandlerFunc(s.handlePresenceSettingsGet)))
 	mux.Handle("PUT /api/settings/presence", auth.RequireAdmin(http.HandlerFunc(s.handlePresenceSettingsPut)))
