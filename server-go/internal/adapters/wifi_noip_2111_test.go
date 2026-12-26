@@ -89,3 +89,19 @@ func TestWiFiNoIPCableWithoutIPIsNotThisSignal(t *testing.T) {
 		t.Fatalf("un cableado sin IP no debe generar la nota de WiFi: %d", n)
 	}
 }
+
+// Un cliente asociado cuya banda no se pudo leer (wl sin canal da "—") sigue
+// siendo WiFi: lo prueba su señal, igual que en la presencia.
+func TestWiFiNoIPUnknownBandWithSignal(t *testing.T) {
+	l := liveTestLive()
+	l.wifiNoIPAfterMs = 1
+	sig := -55
+	tab := Device{
+		MAC: macaddr.MustParse("AA:BB:CC:00:11:55"), Name: "Tablet", RouterID: "living",
+		Online: true, Band: "—", SignalDbm: &sig, IP: "",
+	}
+	l.trackWiFiNoIP([]Device{tab}, nil)
+	if _, ok := l.wifiNoIPSince[tab.MAC]; !ok {
+		t.Fatal("un cliente asociado sin banda conocida debía sembrar el sello")
+	}
+}

@@ -48,7 +48,7 @@ func (s *server) handleDevicePresence(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	intervals, err := deviceevents.Intervals(s.db.DB, mac, since)
+	intervals, err := deviceevents.Intervals(s.db.DB, mac, since, now.UnixMilli())
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, "db_error")
 		return

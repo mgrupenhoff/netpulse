@@ -536,16 +536,9 @@ type Live struct {
 	// impostorEnabled (#1400): interruptor global de la regla de impostores
 	// (default true; persistido en kv impostorEnabledKey).
 	impostorEnabled bool
-	// Presencia wireless (issue #184): devicePresence = MAC → online del
-	// último ciclo evaluado; presenceMisses = ticks seguidos sin verse.
-	// presenceSeen evita la avalancha del primer ciclo (anti-arranque).
-	presenceSeen         bool
-	devicePresence       map[macaddr.MAC]bool
-	presenceMisses       map[macaddr.MAC]int
-	presenceOfflineAfter int // ticks sin verse antes de declarar offline (default 3)
-	// presencePruneAfter: ticks sin verse que eliminan la MAC de los mapas
-	// (dispositivo que se fue para siempre; ~2h a 5s/tick, issue #206).
-	presencePruneAfter int
+	// presence: seguimiento en memoria de transiciones online/offline WiFi por
+	// MAC entre ticks (issue #184; presence_tracker.go). Protegido por mu.
+	presence *presenceTracker
 	// offlineAlert (#1354): seguimiento opt-in de desconexión de dispositivos
 	// marcados (notify_offline). offlineOnline marca qué MACs se vieron online
 	// alguna vez (línea base del arranque); offlineMisses cuenta ticks offline
@@ -728,10 +721,7 @@ func NewLive(cfg *config.Config, d *db.DB, initial []RouterConfig, pool *SSHPool
 		impostorActive:       map[macaddr.MAC]string{},
 		impostorAllow:        map[macaddr.MAC]bool{},
 		impostorEnabled:      true,
-		devicePresence:       map[macaddr.MAC]bool{},
-		presenceMisses:       map[macaddr.MAC]int{},
-		presenceOfflineAfter: 3,
-		presencePruneAfter:   2000,
+		presence:             newPresenceTracker(),
 		offlineOnline:        map[macaddr.MAC]bool{},
 		offlineMisses:        map[macaddr.MAC]int{},
 		offlineAlerted:       map[macaddr.MAC]bool{},
@@ -3507,9 +3497,17 @@ func (l *Live) persistUnverifiedNoted(mac macaddr.MAC) {
 // DHCP agotado, una VLAN sin servidor).
 const wifiNoIPNoteAfter int64 = 2 * 60 * 1000
 
-// isWirelessBand: la asociación WiFi es la prueba de que el cliente existe.
+// isWirelessBand informa si la banda corresponde a una radio WiFi conocida.
 func isWirelessBand(band string) bool {
 	return band != "" && band != "cable" && band != "—"
+}
+
+// hasWifiAssociation: el cliente lo informa un AP como asociado. La banda
+// basta casi siempre, pero un AP que no pudo leer el canal la deja vacía o
+// "—" (wl sin canal); la señal y la interfaz WiFi solo las trae una
+// asociación, nunca DHCP, ARP o el FDB.
+func hasWifiAssociation(d Device) bool {
+	return isWirelessBand(d.Band) || d.SignalDbm != nil || d.WifiIface != ""
 }
 
 // wifiNoIPThreshold devuelve el umbral efectivo en ms. Los Live montados a
@@ -3540,7 +3538,7 @@ func (l *Live) trackWiFiNoIP(devices []Device, dists []DistributionNode) {
 	nowOnline := map[macaddr.MAC]bool{}
 	now := time.Now().UnixMilli()
 	for _, d := range devices {
-		if !d.Online || !isWirelessBand(d.Band) || d.IP != "" {
+		if !d.Online || !hasWifiAssociation(d) || d.IP != "" {
 			continue
 		}
 		nowOnline[d.MAC] = true
@@ -3840,58 +3838,18 @@ func firstNonEmpty(vals ...string) string {
 	return ""
 }
 
-// trackDevicePresence emite device_offline/device_online cuando una MAC
-// wireless pasa de vista a no-vista (N ticks) o viceversa (issue #184).
-// Solo se rastrean MACs wireless (Band != "cable"): el FDB de cableados es
-// volátil y daría falsos offline. Anti-falsos positivos: un tick perdido no
-// dispara — hace falta `presenceOfflineAfter` ticks seguidos sin verse.
-// Anti-arranque: el primer ciclo solo puebla el estado (todo lo ya conectado
-// en boot no genera online). Poda: una MAC offline desde hace muchos ticks
-// (dispositivo que se fue para siempre) se elimina de los mapas para que no
-// crezcan sin límite (issue #206). Toma l.mu.
+// trackDevicePresence delega en presenceTracker la detección de transiciones
+// online/offline WiFi y persiste los eventos devueltos en device_events
+// (issue #184). Solo toma l.mu alrededor de observe para no retener el lock
+// durante las escrituras en SQLite.
 func (l *Live) trackDevicePresence(devices []Device, nowMs int64) {
 	l.mu.Lock()
-	defer l.mu.Unlock()
-	seen := map[macaddr.MAC]bool{}
-	for _, d := range devices {
-		if !d.Online || d.Band == "cable" {
-			continue
-		}
-		seen[d.MAC] = true
-		if l.presenceSeen && !l.devicePresence[d.MAC] {
-			l.insertDeviceEvent(d.MAC, d.RouterID, deviceevents.StateOnline, d.SignalDbm, nowMs)
-		}
-		l.devicePresence[d.MAC] = true
-		l.presenceMisses[d.MAC] = 0
+	events := l.presence.observe(devices, nowMs)
+	l.mu.Unlock()
+
+	for _, ev := range events {
+		l.insertDeviceEvent(ev)
 	}
-	for mac, wasOnline := range l.devicePresence {
-		if !wasOnline {
-			// Ya offline: la MAC no re-emite, pero el contador sigue
-			// creciendo para que la poda pueda eliminarla (issue #206).
-			l.presenceMisses[mac]++
-			continue
-		}
-		if seen[mac] {
-			continue
-		}
-		l.presenceMisses[mac]++
-		if l.presenceMisses[mac] >= l.presenceOfflineAfter {
-			l.insertDeviceEvent(mac, l.lastRouterFor(mac), deviceevents.StateOffline, nil, nowMs)
-			l.devicePresence[mac] = false
-		}
-	}
-	// Poda: MACs offline desde hace muchos ticks (se fueron para siempre) se
-	// eliminan para que los mapas no crezcan sin límite (issue #206).
-	// Zero-value (pruneAfter==0) = poda desactivada.
-	if l.presencePruneAfter > 0 {
-		for mac, misses := range l.presenceMisses {
-			if misses >= l.presencePruneAfter {
-				delete(l.presenceMisses, mac)
-				delete(l.devicePresence, mac)
-			}
-		}
-	}
-	l.presenceSeen = true
 }
 
 // trackOfflineDevices (#1354): alerta volátil opt-in cuando un dispositivo
@@ -3954,26 +3912,12 @@ func (l *Live) emitDeviceOffline(d Device) {
 }
 
 // insertDeviceEvent persiste una transición de presencia. Con db nil
-// (demo/tests sin BD) es no-op. Debe llamarse con l.mu tomado.
-func (l *Live) insertDeviceEvent(mac macaddr.MAC, routerID, state string, signalDbm *int, nowMs int64) {
+// (demo/tests sin BD) es no-op.
+func (l *Live) insertDeviceEvent(ev deviceevents.Event) {
 	if l.db == nil {
 		return
 	}
-	_ = deviceevents.Insert(l.db.DB, deviceevents.Event{
-		TsMs: nowMs, MAC: mac, RouterID: routerID, State: state,
-		SignalDbm: signalDbm,
-	})
-}
-
-// lastRouterFor devuelve el último router conocido de una MAC desde
-// device_attrib (o vacío si no hay registro). Debe llamarse con l.mu tomado.
-func (l *Live) lastRouterFor(mac macaddr.MAC) string {
-	if l.db == nil {
-		return ""
-	}
-	var routerID string
-	_ = l.db.QueryRow("SELECT router_id FROM device_attrib WHERE mac = ?", mac).Scan(&routerID)
-	return routerID
+	_ = deviceevents.Insert(l.db.DB, ev)
 }
 
 // parseSpeedMbps converts a human speed string ("1 Gbps", "100 Mbps", "2.5G")
@@ -4515,6 +4459,53 @@ type deviceBuild struct {
 	purgeable map[macaddr.MAC]bool
 }
 
+// seenInfo describe dónde y cómo vio el ciclo a un cliente (asociación WiFi,
+// hint wireless-side, FDB o ARP).
+type seenInfo struct {
+	routerID  string
+	band      string
+	wifiIface string
+	ssid      string
+	signal    *int
+}
+
+// pickAssociation elige el AP ganador cuando varios informan del mismo cliente
+// en un ciclo (reports no vacío): una entrada rancia tras un roam o la caché
+// de un sondeo fallido no pueden quedar al azar del orden del mapa, o la
+// atribución y la presencia saltarían de AP en cada ciclo.
+//
+// Regla de desempate:
+//  1. Si el AP anterior (prevRouterID) sigue informando del cliente, se queda.
+//  2. Si no, gana la señal real más fuerte (signalRank).
+//  3. A igualdad de señal, gana el routerID menor.
+func pickAssociation(reports []seenInfo, prevRouterID string) seenInfo {
+	for _, r := range reports {
+		if r.routerID == prevRouterID {
+			return r
+		}
+	}
+	best := reports[0]
+	bestRank := signalRank(best.signal)
+	for _, r := range reports[1:] {
+		rank := signalRank(r.signal)
+		if rank > bestRank || (rank == bestRank && r.routerID < best.routerID) {
+			best = r
+			bestRank = rank
+		}
+	}
+	return best
+}
+
+// signalRank ordena señales en dBm para desempatar APs: un RSSI real es
+// negativo, así que nil o valores >= 0 (el 0 con el que varias sondas indican
+// "sin señal") quedan por debajo de cualquier medida real.
+func signalRank(dbm *int) int {
+	if dbm == nil || *dbm >= 0 {
+		return math.MinInt
+	}
+	return *dbm
+}
+
 // buildDevices: unión de leases + MACs vistas (wireless > FDB satélites >
 // FDB gateway si no hay memoria) + device_attrib (index.js:396-460).
 func (l *Live) buildDevices(polled map[string]*routerPolled, wanPort string) []Device {
@@ -4599,6 +4590,7 @@ func (l *Live) buildDeviceSet(polled map[string]*routerPolled, gwID, wanPort str
 		band     string
 		signal   *int
 	}
+	// known: última atribución WiFi persistida en ciclos anteriores (device_attrib).
 	known := map[macaddr.MAC]knownInfo{}
 	if l.db != nil {
 		rows, err := l.db.Query("SELECT mac, router_id, band, signal_dbm FROM device_attrib")
@@ -4621,30 +4613,28 @@ func (l *Live) buildDeviceSet(polled map[string]*routerPolled, gwID, wanPort str
 	}
 	now := time.Now().UnixMilli()
 
-	type seenInfo struct {
-		routerID  string
-		band      string
-		wifiIface string
-		ssid      string
-		signal    *int
-	}
 	seen := map[macaddr.MAC]seenInfo{}
-	// assocSeen (#1740): en qué routers vio ESTE ciclo a cada MAC. Solo se usa
-	// para derivar roams. Si aparece en más de uno el dato es ambiguo (el orden
-	// de iteración del mapa decide la atribución), así que no se emite nada.
+	// assocSeen reúne todas las asociaciones WiFi de cada MAC en este ciclo:
+	// (1) pickAssociation elige un único AP para `seen` y `device_attrib`;
+	// (1c) la derivación de roams (#1740) solo emite si apareció en un solo AP
+	// (con varios, el salto aún es ambiguo).
 	assocSeen := map[macaddr.MAC][]seenInfo{}
 	// (1) wireless de cualquier router: la ÚNICA que se persiste
 	for routerID, p := range polled {
 		for mac, w := range p.wireless {
 			sig := w.SignalDbm
-			seen[mac] = seenInfo{routerID: routerID, band: w.Band, wifiIface: w.Iface, ssid: w.SSID, signal: &sig}
 			assocSeen[mac] = append(assocSeen[mac], seenInfo{routerID: routerID, band: w.Band, wifiIface: w.Iface, ssid: w.SSID, signal: &sig})
-			if l.db != nil {
-				_, _ = l.db.Exec(
-					`INSERT INTO device_attrib (mac, router_id, band, signal_dbm, last_seen) VALUES (?, ?, ?, ?, ?)
-					 ON CONFLICT(mac) DO UPDATE SET router_id=excluded.router_id, band=excluded.band, signal_dbm=excluded.signal_dbm, last_seen=excluded.last_seen`,
-					mac, routerID, w.Band, w.SignalDbm, now)
-			}
+		}
+	}
+	for mac, reports := range assocSeen {
+		prevRouterID := known[mac].routerID
+		s := pickAssociation(reports, prevRouterID)
+		seen[mac] = s
+		if l.db != nil {
+			_, _ = l.db.Exec(
+				`INSERT INTO device_attrib (mac, router_id, band, signal_dbm, last_seen) VALUES (?, ?, ?, ?, ?)
+				 ON CONFLICT(mac) DO UPDATE SET router_id=excluded.router_id, band=excluded.band, signal_dbm=excluded.signal_dbm, last_seen=excluded.last_seen`,
+				mac, s.routerID, s.band, *s.signal, now)
 		}
 	}
 	// (1c) Roams derivados de la atribución (#1740): una flota agent-only no
