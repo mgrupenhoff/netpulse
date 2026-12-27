@@ -23,9 +23,9 @@ import (
 //   - Se excluyen las MACs de los propios routers (su bridge br-lan) y las
 //     de clientes atribuidos a OTROS routers (los clientes wifi de un AP
 //     aparecen en el FDB del gateway por el puerto del uplink).
-//   - Anclaje: un nodo "inferred" se crea en el gateway, en las unidades
-//     AgentOnly y en las bocas que el grafo de la flota sabe que no son uplink
-//     (canInferSwitch). Un uplink aprende las MACs de toda la LAN y el FDB solo
+//   - Anclaje: un nodo "inferred" se crea en el gateway, en la raíz de un
+//     sitio remoto, en las unidades AgentOnly y en las bocas que el grafo de la
+//     flota sabe que no son uplink (canInferSwitch). Un uplink aprende las MACs de toda la LAN y el FDB solo
 //     no lo distingue de un switch local: sin esa certeza no se afirma nada, los
 //     clientes quedan "sin evidencia" y el frontend los cuelga del gateway.
 //     Única excepción: hipervisor con evidencia clara (MACs OUI de hipervisor +
