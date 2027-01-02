@@ -492,8 +492,12 @@ type Live struct {
 	// propia desde #2444).
 	lastMetricsTick map[string]int64
 	lastPolled      map[string]*routerPolled
-	failCount       map[string]int
-	lastErr         map[string]error // último error del sondeo (issue #257: distinguir sin-acceso de caído)
+	// lastGoodPoll: último sondeo bueno de cada unidad, aunque sea de un tick
+	// anterior. lastPolled solo lleva las que respondieron en el último. Se lee
+	// con lastGoodPolls, que aplica la configuración actual.
+	lastGoodPoll map[string]*routerPolled
+	failCount    map[string]int
+	lastErr      map[string]error // último error del sondeo (issue #257: distinguir sin-acceso de caído)
 	// offlineOpen (issue #846): routers con un incidente de offline ABIERTO
 	// (alerta emitida y aún no recuperados). Mientras esté abierto no se
 	// re-emite la alerta aunque el estado flapee: un incidente = una alerta.
@@ -728,6 +732,7 @@ func NewLive(cfg *config.Config, d *db.DB, initial []RouterConfig, pool *SSHPool
 		lastMetricsTick:      map[string]int64{},
 		lastPortSample:       lastPortSampleFromDB(d),
 		lastPolled:           map[string]*routerPolled{},
+		lastGoodPoll:         map[string]*routerPolled{},
 		failCount:            map[string]int{},
 		lastErr:              map[string]error{},
 		offlineOpen:          map[string]bool{},
@@ -1056,6 +1061,11 @@ func (l *Live) SetRouters(list []RouterConfig) {
 		}
 	}
 	l.lastPolled = nextPolled
+	for id := range l.lastGoodPoll {
+		if !ids[id] {
+			delete(l.lastGoodPoll, id)
+		}
+	}
 	for id := range l.failCount {
 		if !ids[id] {
 			delete(l.failCount, id)
@@ -2905,6 +2915,7 @@ func (l *Live) pollAll(ctx context.Context) map[string]*routerPolled {
 	for _, res := range results {
 		if res.err == nil {
 			polled[res.cfg.ID] = res.p
+			l.lastGoodPoll[res.cfg.ID] = res.p
 			l.failCount[res.cfg.ID] = 0
 			delete(l.lastErr, res.cfg.ID)
 			// Persiste la bridgeMAC del router (issue #196): la exclusión de

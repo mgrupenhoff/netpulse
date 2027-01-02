@@ -15,11 +15,16 @@
 //  3. resolveWiredFdb ancla cada cliente en la mejor boca (hoja antes que
 //     bajada, y la unidad más profunda), e inferTopologyWithGraph no infiere
 //     switches en los enlaces entre unidades.
+//
+// Un sitio remoto no comparte L2 con el gateway: su árbol nace en la unidad por
+// la que entra el sitio (remoteSiteRoots).
 package adapters
 
 import (
 	"iter"
+	"maps"
 	"slices"
+	"strings"
 	"time"
 
 	"github.com/gnacho/netpulse/agent/macaddr"
@@ -37,6 +42,7 @@ type fleetGraph struct {
 	uplinks      map[string]topoParent         // childID -> uplink elegido (override > lldp > fdb), el que dibuja el mapa
 	uplinkSrc    map[string]uplinkSource       // childID -> fuente ganadora de uplinks[childID]
 	parent       map[string]topoParent         // childID -> uplink de dirección fiable (directedUplinks)
+	treeRoots    map[string]bool               // el gateway y las unidades por las que entra cada sitio remoto (remoteSiteRoots)
 	depth        map[string]int                // routerID -> saltos desde el gateway (gateway = 0)
 	roles        portRoles                     // routerID -> puerto -> rol
 	blind        map[routerPort]bool           // bocas que llevan a una unidad sin FDB este tick (blindPorts)
@@ -51,7 +57,7 @@ const (
 	roleLeaf       portRole = iota // dispositivos finales, quizá tras un switch (valor cero)
 	roleUndirected                 // lleva a otra unidad, pero no se sabe si sube o baja
 	roleDown                       // interior de bajada: lleva a una unidad descendiente
-	roleRoot                       // subida: lleva hacia el gateway
+	roleRoot                       // subida: lleva hacia la raíz de su árbol
 )
 
 // portRoles: routerID -> puerto -> rol. Cada puerto tiene un solo rol, así que
@@ -172,15 +178,19 @@ func (fg *fleetGraph) isDownPort(routerID, port string) bool {
 //     dónde está enchufado.
 //   - Si to cuelga de from, from debe verlo en la boca que baja hacia la rama de
 //     to (bridgePortTo) o, si no se conoce, en cualquier boca de bajada.
-//   - Si no cuelga (es de otra rama, falló el sondeo, o el árbol no sitúa a las
-//     dos), from debe verlo por una boca que no ancla clientes, o ver también a
-//     to por la misma boca.
+//   - Si están en árboles distintos no comparten L2: se ha ido a otro sitio.
+//   - Si no cuelga (es de otra rama, falló el sondeo, o el sitio no tiene raíz
+//     conocida), from debe verlo por una boca que no ancla clientes, o ver
+//     también a to por la misma boca.
 func (fg *fleetGraph) canMoveDown(from, to string, fromPolled *routerPolled, mac macaddr.MAC) bool {
 	port, inFdb := fromPolled.fdb[mac]
 	if !inFdb {
 		return true
 	}
 	child, below := ancestorHop(fg.parent, fg.gatewayID, from, to)
+	if fg.inDifferentTrees(from, to) {
+		return false
+	}
 	if !below {
 		return fg.anchorsNoClients(from, port) || fg.seesUnitOn(fromPolled, to, port)
 	}
@@ -201,10 +211,16 @@ func (fg *fleetGraph) bridgePortTo(child string) string {
 	return ""
 }
 
-// placed indica si el árbol sitúa a la unidad: su cadena de uplinks llega al
-// gateway.
+// placed indica si algún árbol sitúa a la unidad: su cadena de uplinks llega a
+// una raíz.
 func (fg *fleetGraph) placed(id string) bool {
-	return reachesGateway(fg.gatewayID, fg.parent, id)
+	return treeRoot(fg.treeRoots, fg.parent, id) != ""
+}
+
+// inDifferentTrees indica si se sabe que a y b no están en el mismo sitio.
+func (fg *fleetGraph) inDifferentTrees(a, b string) bool {
+	return fg.placed(a) && fg.placed(b) &&
+		treeRoot(fg.treeRoots, fg.parent, a) != treeRoot(fg.treeRoots, fg.parent, b)
 }
 
 // seesUnitOn indica si p aprende a la unidad id en port.
@@ -218,10 +234,11 @@ func (fg *fleetGraph) seesUnitOn(p *routerPolled, id, port string) bool {
 }
 
 // canInferSwitch indica si se sabe que un puerto que ancla clientes, de una
-// unidad no gateway, no es su uplink: está clasificado como de bajada, o se
-// conoce el puerto raíz de la unidad (y ya se ha saltado).
+// unidad no gateway, no es su uplink: está clasificado como de bajada, se conoce
+// el puerto raíz de la unidad (y ya se ha saltado), o la unidad es la raíz de su
+// sitio y su uplink no pasa por el bridge.
 func (fg *fleetGraph) canInferSwitch(routerID, port string) bool {
-	return fg.isDownPort(routerID, port) || fg.roles.hasRoot(routerID)
+	return fg.treeRoots[routerID] || fg.isDownPort(routerID, port) || fg.roles.hasRoot(routerID)
 }
 
 // isCabledBehind indica si mac está cableada a una unidad que cuelga por WDS del
@@ -449,19 +466,28 @@ func uplinkHops(gwID, u string, parent map[string]topoParent) (hops int, anchore
 	return hops, false
 }
 
-// reachesGateway indica si id es el gateway o su cadena de uplinks llega a él.
-func reachesGateway(gwID string, parent map[string]topoParent, id string) bool {
-	_, anchored := uplinkHops(gwID, id, parent)
-	return anchored || id == gwID
+// treeRoot devuelve la raíz del árbol de id: la primera de roots (el gateway y
+// las raíces de los sitios remotos) que aparece subiendo por parent desde la
+// propia id. Vacío si no llega a ninguna.
+func treeRoot(roots map[string]bool, parent map[string]topoParent, id string) string {
+	if roots[id] {
+		return id
+	}
+	for _, p := range uplinkChain(parent, id) {
+		if roots[p.parent] {
+			return p.parent
+		}
+	}
+	return ""
 }
 
-// directedUplinks descarta los uplinks LLDP cuya cadena no llega al gateway.
-// Dos vecinos LLDP se anuncian el uno al otro, así que sin llegar a él su
+// directedUplinks descarta los uplinks LLDP cuya cadena no llega a ninguna
+// raíz. Dos vecinos LLDP se anuncian el uno al otro, así que sin raíz su
 // evidencia no dice cuál está encima. Un override sí lo dice.
-func directedUplinks(gwID string, uplinks map[string]topoParent, src map[string]uplinkSource) map[string]topoParent {
+func directedUplinks(uplinks map[string]topoParent, src map[string]uplinkSource, roots map[string]bool) map[string]topoParent {
 	directed := make(map[string]topoParent, len(uplinks))
 	for id, p := range uplinks {
-		if src[id] != uplinkSrcLldp || reachesGateway(gwID, uplinks, id) {
+		if src[id] != uplinkSrcLldp || treeRoot(roots, uplinks, id) != "" {
 			directed[id] = p
 		}
 	}
@@ -533,8 +559,8 @@ func (l *Live) fleetOwners(polled map[string]*routerPolled, ids []string, router
 // classifyFreshPortRoles clasifica, a partir del FDB y del árbol de uplinks de
 // un tick, los puertos raíz (subida), interiores de bajada y enlaces sin
 // dirección de cada unidad. Si la evidencia de un puerto discrepa, gana el rol
-// de mayor precedencia.
-func classifyFreshPortRoles(polled map[string]*routerPolled, ids []string, gwID string, parent map[string]topoParent, ownerOf map[macaddr.MAC]string) portRoles {
+// de mayor precedencia. roots son las raíces de árbol que usa treeRoot.
+func classifyFreshPortRoles(polled map[string]*routerPolled, ids []string, gwID string, roots map[string]bool, parent map[string]topoParent, ownerOf map[macaddr.MAC]string) portRoles {
 	fresh := portRoles{}
 	for _, u := range ids {
 		p := polled[u]
@@ -555,7 +581,7 @@ func classifyFreshPortRoles(polled map[string]*routerPolled, ids []string, gwID 
 				mark(ev.port, roleDown)
 			}
 		}
-		placed := reachesGateway(gwID, parent, u)
+		root := treeRoot(roots, parent, u)
 		for mac, port := range p.fdb {
 			owner := ownerOf[mac]
 			if owner == "" || owner == u {
@@ -569,11 +595,10 @@ func classifyFreshPortRoles(polled map[string]*routerPolled, ids []string, gwID 
 				// bajada; la de un hermano o primo es tránsito que llega por el
 				// uplink de u.
 				mark(port, roleDown)
-			case polled[owner] != nil && !(placed && reachesGateway(gwID, parent, owner)):
-				// Si el árbol no sitúa a las dos no se sabe quién está encima de
-				// quién, pero la boca lleva a otra unidad: no es una hoja. Una
-				// unidad sin sondear no cuenta: nadie más puede anclar a sus
-				// clientes.
+			case polled[owner] != nil && (root == "" || treeRoot(roots, parent, owner) != root):
+				// Sin un árbol común no se sabe quién está encima de quién, pero
+				// la boca lleva a otra unidad: no es una hoja. Una unidad sin
+				// sondear no cuenta: nadie más puede anclar a sus clientes.
 				mark(port, roleUndirected)
 			}
 		}
@@ -598,6 +623,80 @@ func (l *Live) fleetRouters(polled map[string]*routerPolled, ids []string) []Rou
 	return routers
 }
 
+// remoteSiteRoots devuelve las unidades por las que entra cada sitio remoto
+// (#2269): las que el usuario ancló a mano al gateway (pins) y, en los demás
+// sitios, la única que sale a internet por algo que no es su bridge LAN
+// (arpUplinkDevs). Un AP sale por su bridge aunque declare la LAN, y el DHCP no
+// sirve de seña porque puede darlo otro equipo. Con dos salidas no se elige
+// ninguna. Como en el mapa (#2438), sin sitio en el gateway no hay sitios
+// remotos etiquetados.
+//
+// No usa WGPeer.SiteRouterID (#2439), la raíz de suppressionParents: WireGuard
+// se sondea después de construir el grafo, y el túnel puede no ser WireGuard.
+//
+// units lleva el último sondeo bueno de cada unidad, no solo las de este tick:
+// si uno de dos routers falla un sondeo, el otro no debe pasar por único.
+func remoteSiteRoots(units map[string]*routerPolled, gwID string, pins map[string]topoParent) map[string]bool {
+	roots := map[string]bool{}
+	gw := units[gwID]
+	if gw == nil {
+		return roots
+	}
+	siteOf := func(p *routerPolled) string { return strings.TrimSpace(p.cfg.Site) }
+	home := siteOf(gw)
+	bySite := map[string]string{} // sitio -> unidad con salida propia ("" = ambiguo)
+	pinned := map[string]bool{}   // sitios con una raíz fijada a mano
+	for _, id := range polledIDs(units) {
+		p := units[id]
+		if id == gwID || p.cfg.Disabled || sharesL2(gw, p) {
+			continue
+		}
+		site := siteOf(p)
+		if pins[id].parent == gwID {
+			roots[id] = true
+			pinned[site] = true
+			continue
+		}
+		if home == "" || site == "" || site == home || len(arpUplinkDevs(p)) == 0 {
+			continue
+		}
+		if _, dup := bySite[site]; dup {
+			id = ""
+		}
+		bySite[site] = id
+	}
+	for site, id := range bySite {
+		if id != "" && !pinned[site] {
+			roots[id] = true
+		}
+	}
+	return roots
+}
+
+// sharesL2 indica si alguna de las dos unidades aprende a la otra en su FDB.
+func sharesL2(a, b *routerPolled) bool {
+	learns := func(p, other *routerPolled) bool {
+		_, ok := p.fdb[other.brMac]
+		return ok && other.brMac.IsValid()
+	}
+	return learns(a, b) || learns(b, a)
+}
+
+// lastGoodPolls devuelve el último sondeo bueno de cada unidad activa con su
+// configuración actual: así un sitio renombrado, una pausa o una baja valen al
+// instante, aunque haya un sondeo en curso con la anterior. Requiere l.mu.
+func (l *Live) lastGoodPolls() map[string]*routerPolled {
+	units := make(map[string]*routerPolled, len(l.routers))
+	for _, cfg := range l.routers {
+		if p := l.lastGoodPoll[cfg.ID]; p != nil && !cfg.Disabled {
+			current := *p
+			current.cfg = cfg
+			units[cfg.ID] = &current
+		}
+	}
+	return units
+}
+
 // buildFleetGraph construye el árbol dirigido de la flota y clasifica los
 // puertos del bridge de cada unidad (portRole), combinando las observaciones
 // frescas con la memo persistente de roles. nowMs fecha la evidencia fresca y
@@ -609,18 +708,34 @@ func (l *Live) buildFleetGraph(polled map[string]*routerPolled, gwID string, rou
 	if len(routerList) == 0 {
 		routerList = l.fleetRouters(polled, ids)
 	}
+	units := l.lastGoodPolls()
 	l.mu.Unlock()
 
 	if overrides == nil && l.db != nil {
 		overrides = loadTopologyOverrides(l.db)
 	}
 
+	// #1321: los attaches manuales (#142) cuya MAC es la bridge de una unidad
+	// de flota fijan su uplink por encima de toda inferencia.
+	overrideEv := fleetOverrideEvidence(overrides, routerList)
+
+	maps.Copy(units, polled)
+	siteRoots := remoteSiteRoots(units, gwID, overrideEv)
+
 	// #1279: uplinks resueltos por LLDP (regla de puerto raíz). Se calcula ANTES
 	// que la FDB para sembrar profundidades: un switch core cuya MAC de chasis
 	// nadie aprende no tiene candidato padre por FDB y, sin semilla, su
 	// profundidad queda desconocida y las unidades cableadas en él caen al gateway.
 	lldpEv := fleetLldpEvidence(polled, gwID)
+	for id := range siteRoots {
+		delete(lldpEv, id) // la raíz de un sitio no tiene uplink en su L2
+	}
 	seedDepth := uplinkDepths(gwID, ids, lldpEv)
+	// Con la profundidad de la raíz sembrada, el resto del sitio cuelga de ella.
+	// Basta con que sea conocida: nadie de otro árbol compite por esas unidades.
+	for id := range siteRoots {
+		seedDepth[id] = 1
+	}
 	// MACs registradas (routers.mac): permiten a fleetFdbEvidence anclar
 	// unidades sin bridge MAC utilizable (DSM: docker0 en bridgeDetect, sin
 	// lldpd) desde el FDB del switch que aprende su NIC (p. ej. NAS en xg4).
@@ -631,13 +746,15 @@ func (l *Live) buildFleetGraph(polled map[string]*routerPolled, gwID string, rou
 		}
 	}
 	fdbEv := fleetFdbEvidence(polled, gwID, registeredMacs, seedDepth)
-	// #1321: los attaches manuales (#142) cuya MAC es la bridge de una unidad
-	// de flota fijan su uplink por encima de toda inferencia.
-	overrideEv := fleetOverrideEvidence(overrides, routerList)
+	for id := range siteRoots {
+		delete(fdbEv, id)
+	}
 
 	ownerOf, dbRouterMACs := l.fleetOwners(polled, ids, routerList)
 	uplinks, uplinkSrc := mergeUplinks(gwID, fdbEv, lldpEv, overrideEv)
-	parent := directedUplinks(gwID, uplinks, uplinkSrc)
+	treeRoots := maps.Clone(siteRoots)
+	treeRoots[gwID] = true
+	parent := directedUplinks(uplinks, uplinkSrc, treeRoots)
 
 	depth := make(map[string]int, len(ids))
 	if gwID != "" {
@@ -651,7 +768,7 @@ func (l *Live) buildFleetGraph(polled map[string]*routerPolled, gwID string, rou
 		depth[u], _ = uplinkHops(gwID, u, parent)
 	}
 
-	fresh := classifyFreshPortRoles(polled, ids, gwID, parent, ownerOf)
+	fresh := classifyFreshPortRoles(polled, ids, gwID, treeRoots, parent, ownerOf)
 
 	l.mu.Lock()
 	if l.portRoleMemo == nil {
@@ -674,6 +791,7 @@ func (l *Live) buildFleetGraph(polled map[string]*routerPolled, gwID string, rou
 		uplinks:      uplinks,
 		uplinkSrc:    uplinkSrc,
 		parent:       parent,
+		treeRoots:    treeRoots,
 		depth:        depth,
 		roles:        roles,
 	}
