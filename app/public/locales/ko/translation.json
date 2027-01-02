@@ -93,6 +93,10 @@
     "findDevice": "이 기기 찾기",
     "identifyDevice": "이 기기 식별",
     "connectedTo": "연결 대상",
+    "name": "이름",
+    "ssid": "SSID",
+    "privateMac": "비공개 MAC",
+    "privateMacYes": "예",
     "port": "포트",
     "wgPeerCaption": "WireGuard 피어 · wg0",
     "reason": {
@@ -324,7 +328,9 @@
       "unknown-device": {
         "title": "알 수 없는 기기",
         "description": "{{mac}}이(가) {{router}}에 연결했습니다",
-        "descriptionWhere": "{{mac}} · {{ip}}이(가) {{where}}에 연결했습니다"
+        "descriptionWhere": "{{mac}} · {{ip}}이(가) {{where}}에 연결했습니다",
+        "descriptionNamed": "{{name}} ({{mac}}) · {{ip}}이(가) {{where}}에 연결했습니다",
+        "descriptionNamedNoIp": "{{name}} ({{mac}})이(가) {{where}}에 연결했습니다"
       },
       "new-client": {
         "title": "새 클라이언트: {{name}}",

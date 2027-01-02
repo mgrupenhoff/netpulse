@@ -93,6 +93,10 @@
     "findDevice": "このデバイスを探す",
     "identifyDevice": "このデバイスを特定する",
     "connectedTo": "接続先",
+    "name": "名前",
+    "ssid": "SSID",
+    "privateMac": "プライベート MAC",
+    "privateMacYes": "はい",
     "port": "ポート",
     "wgPeerCaption": "WireGuard ピア · wg0",
     "reason": {
@@ -324,7 +328,9 @@
       "unknown-device": {
         "title": "未知のデバイス",
         "description": "{{mac}} が {{router}} に接続しました",
-        "descriptionWhere": "{{mac}} · {{ip}} が {{where}} に接続しました"
+        "descriptionWhere": "{{mac}} · {{ip}} が {{where}} に接続しました",
+        "descriptionNamed": "{{name}} ({{mac}}) · {{ip}} が {{where}} に接続しました",
+        "descriptionNamedNoIp": "{{name}} ({{mac}}) が {{where}} に接続しました"
       },
       "new-client": {
         "title": "新しいクライアント：{{name}}",
