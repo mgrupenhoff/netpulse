@@ -6,6 +6,7 @@ package httpapi
 import (
 	"archive/tar"
 	"compress/gzip"
+	"database/sql"
 	"io"
 	"os"
 	"path/filepath"
@@ -112,13 +113,7 @@ func TestRunBackupWritesCompleteArchive(t *testing.T) {
 	if !strings.HasPrefix(string(dbBody), "SQLite format 3\x00") {
 		t.Fatal("netpulse.db del archivo no es una DB SQLite válida")
 	}
-	dbInfo, err := os.Stat(s.db.Path)
-	if err != nil {
-		t.Fatalf("stat db: %v", err)
-	}
-	if int64(len(dbBody)) != dbInfo.Size() {
-		t.Fatalf("netpulse.db del archivo (%d) no coincide con la BD (%d)", len(dbBody), dbInfo.Size())
-	}
+	assertBackupDB(t, dbBody, 4000)
 
 	keyBody, ok := bodies[".ssh/id_ed25519"]
 	if !ok {
@@ -134,12 +129,47 @@ func TestRunBackupWritesCompleteArchive(t *testing.T) {
 		t.Fatalf("el archivo no lleva tls: %v", keysOf(bodies))
 	}
 
+	dbInfo, err := os.Stat(s.db.Path)
+	if err != nil {
+		t.Fatalf("stat db: %v", err)
+	}
 	arcInfo, err := os.Stat(dst)
 	if err != nil {
 		t.Fatalf("stat backup: %v", err)
 	}
 	if arcInfo.Size() >= dbInfo.Size() {
 		t.Fatalf("el archivo (%d B) no es menor que la BD (%d B)", arcInfo.Size(), dbInfo.Size())
+	}
+}
+
+// assertBackupDB abre la BD del archivo y comprueba que está íntegra y conserva
+// las filas de compress_test. No compara tamaños: VACUUM INTO reempaqueta las
+// páginas y la copia puede ocupar menos que la BD viva.
+func assertBackupDB(t *testing.T, body []byte, wantRows int) {
+	t.Helper()
+	path := filepath.Join(t.TempDir(), "backup.db")
+	if err := os.WriteFile(path, body, 0o600); err != nil {
+		t.Fatalf("escribir copia: %v", err)
+	}
+	copyDB, err := sql.Open("sqlite", path)
+	if err != nil {
+		t.Fatalf("abrir copia: %v", err)
+	}
+	defer copyDB.Close()
+
+	var integrity string
+	if err := copyDB.QueryRow("PRAGMA integrity_check").Scan(&integrity); err != nil {
+		t.Fatalf("integrity_check: %v", err)
+	}
+	if integrity != "ok" {
+		t.Fatalf("la BD del archivo está dañada: %s", integrity)
+	}
+	var rows int
+	if err := copyDB.QueryRow("SELECT COUNT(*) FROM compress_test").Scan(&rows); err != nil {
+		t.Fatalf("contar filas: %v", err)
+	}
+	if rows != wantRows {
+		t.Fatalf("la BD del archivo tiene %d filas, esperaba %d", rows, wantRows)
 	}
 }
 

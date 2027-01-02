@@ -32,6 +32,7 @@ import { useNetPulse } from '@/data/DataProvider'
 import { useDashboard } from '@/hooks/useDashboard'
 import { useWeakSignalDbm } from '@/hooks/useWeakSignalDbm'
 import { DeviceDNSPanel } from '@/components/DeviceDNSPanel'
+import { DevicePresencePanel } from '@/components/DevicePresencePanel'
 import { DeviceTrafficPanel } from '@/components/DeviceTrafficPanel'
 import { DeviceFacetPanel } from '@/components/DeviceFacetPanel'
 import { DeviceEditSheet } from '@/components/DeviceEditSheet'
@@ -896,18 +897,31 @@ function DetailItem({ label, children, mono }: { label: string; children: React.
   )
 }
 
+/** Cliente sin nombre: el nombre mostrado es su MAC (#772). Cualquiera, online
+ * u offline, se puede identificar; el banner de alta solo cuenta los online. */
+const isNameless = (d: ClientDevice) => d.name === d.mac
+
 function DeviceDetail({
   device,
   infra,
   onEdit,
+  onIdentify,
 }: {
   device: ClientDevice
   infra?: InfraInfo
   onEdit: () => void
+  /** Solo para clientes sin nombre: abre "Identificar dispositivo". */
+  onIdentify?: () => void
 }) {
   const { t } = useTranslation()
   const { adguard, isDemo } = useNetPulse()
   const hasAdGuard = Boolean(adguard.host)
+  const actions = (
+    <>
+      {onIdentify && <DetailActionButton icon={Sparkles} label={t('devices.onboarding.action')} onClick={onIdentify} />}
+      <DetailActionButton icon={Pencil} label={t('devices.edit.action')} onClick={onEdit} />
+    </>
+  )
   return (
     <div>
     <div className="relative grid grid-cols-2 gap-x-4 gap-y-4 px-4 py-4 md:grid-cols-3 md:px-5">
@@ -1006,29 +1020,28 @@ function DeviceDetail({
           celda de esa esquina, "primera vez vista", es corta y deja hueco);
           en movil se queda en su fila al pie: en 2 columnas la primera fila
           no tiene hueco libre. */}
-      <div className="col-span-2 flex justify-end md:hidden">
-        <button
-          type="button"
-          onClick={onEdit}
-          className="inline-flex -translate-x-5 -translate-y-5 items-center gap-1.5 rounded-lg border border-border bg-elevated px-3 py-2 text-sm font-medium text-text-secondary transition-colors hover:border-accent/40 hover:text-accent"
-        >
-          <Pencil className="h-3.5 w-3.5" strokeWidth={1.75} />
-          {t('devices.edit.action')}
-        </button>
-      </div>
-      <button
-        type="button"
-        onClick={onEdit}
-        className="absolute top-4 right-5 hidden items-center gap-1.5 rounded-lg border border-border bg-elevated px-3 py-2 text-sm font-medium text-text-secondary transition-colors hover:border-accent/40 hover:text-accent md:inline-flex"
-      >
-        <Pencil className="h-3.5 w-3.5" strokeWidth={1.75} />
-        {t('devices.edit.action')}
-      </button>
+      <div className="col-span-2 flex -translate-x-5 -translate-y-5 justify-end gap-2 md:hidden">{actions}</div>
+      <div className="absolute top-4 right-5 hidden gap-2 md:flex">{actions}</div>
     </div>
     {!isDemo && device.facet && <DeviceFacetPanel facet={device.facet} />}
+    {!isDemo && <DevicePresencePanel device={device} />}
     {!isDemo && <DeviceTrafficPanel mac={device.mac} />}
     {!isDemo && <DeviceDNSPanel mac={device.mac} />}
     </div>
+  )
+}
+
+/** Botón de acción del detalle (Editar, Identificar). */
+function DetailActionButton({ icon: Icon, label, onClick }: { icon: LucideIcon; label: string; onClick: () => void }) {
+  return (
+    <button
+      type="button"
+      onClick={onClick}
+      className="inline-flex items-center gap-1.5 rounded-lg border border-border bg-elevated px-3 py-2 text-sm font-medium text-text-secondary transition-colors hover:border-accent/40 hover:text-accent"
+    >
+      <Icon className="h-3.5 w-3.5" strokeWidth={1.75} />
+      {label}
+    </button>
   )
 }
 
@@ -1278,6 +1291,7 @@ function ListRow({
   onCopyIp,
   onNavigateRouter,
   onEdit,
+  onIdentify,
 }: {
   device: ClientDevice
   infra?: InfraInfo
@@ -1289,6 +1303,7 @@ function ListRow({
   onCopyIp: (ip: string) => void
   onNavigateRouter: (id: string) => void
   onEdit: () => void
+  onIdentify?: () => void
 }) {
   const { t } = useTranslation()
   const reduce = useReducedMotion()
@@ -1335,6 +1350,20 @@ function ListRow({
               >
                 <Pencil className="h-3.5 w-3.5" strokeWidth={1.75} />
               </button>
+              {onIdentify && (
+                <button
+                  type="button"
+                  onClick={(e) => {
+                    e.stopPropagation()
+                    onIdentify()
+                  }}
+                  aria-label={t('devices.onboarding.action')}
+                  title={t('devices.onboarding.action')}
+                  className="rounded-md p-1 text-info transition-colors hover:text-accent"
+                >
+                  <Sparkles className="h-3.5 w-3.5" strokeWidth={1.75} />
+                </button>
+              )}
               {device.isNew && <NewPill />}
               {/* #1208: sin chip OFFLINE - el gris del texto y el filtro ya distinguen, y el chip empujaba el texto en pantallas pequeñas */}
             </div>
@@ -1440,7 +1469,7 @@ function ListRow({
         <DeviceRow device={device} variant="full" onClick={onToggle} />
       </div>
       <ExpandPanel open={expanded}>
-        <DeviceDetail device={device} infra={infra} onEdit={onEdit} />
+        <DeviceDetail device={device} infra={infra} onEdit={onEdit} onIdentify={onIdentify} />
       </ExpandPanel>
     </motion.div>
   )
@@ -1483,6 +1512,7 @@ function GridCard({
   onToggle,
   onNavigateRouter,
   onEdit,
+  onIdentify,
 }: {
   device: ClientDevice
   infra?: InfraInfo
@@ -1491,6 +1521,7 @@ function GridCard({
   onToggle: () => void
   onNavigateRouter: (id: string) => void
   onEdit: () => void
+  onIdentify?: () => void
 }) {
   const { t } = useTranslation()
   const reduce = useReducedMotion()
@@ -1534,6 +1565,20 @@ function GridCard({
             >
               <Pencil className="h-3.5 w-3.5" strokeWidth={1.75} />
             </button>
+            {onIdentify && (
+              <button
+                type="button"
+                onClick={(e) => {
+                  e.stopPropagation()
+                  onIdentify()
+                }}
+                aria-label={t('devices.onboarding.action')}
+                title={t('devices.onboarding.action')}
+                className="rounded-md p-1.5 text-info transition-colors hover:bg-hover hover:text-accent"
+              >
+                <Sparkles className="h-3.5 w-3.5" strokeWidth={1.75} />
+              </button>
+            )}
             {/* #1208: sin chip OFFLINE - el gris del texto y el filtro ya distinguen */}
             {device.online && device.isNew ? <NewPill /> : null}
           </div>
@@ -1561,7 +1606,7 @@ function GridCard({
         </div>
       </div>
       <ExpandPanel open={expanded}>
-        <DeviceDetail device={device} infra={infra} onEdit={onEdit} />
+        <DeviceDetail device={device} infra={infra} onEdit={onEdit} onIdentify={onIdentify} />
       </ExpandPanel>
     </motion.div>
   )
@@ -1730,7 +1775,7 @@ export default function Devices() {
   // candidatos a la tarjeta de alta. Un dispositivo conocido que reconecta
   // resuelve su lease en 1-2 ticks y desaparece de aquí solo.
   const namelessDevices = useMemo(
-    () => allDevices.filter((d) => d.name === d.mac && d.online),
+    () => allDevices.filter((d) => isNameless(d) && d.online),
     [allDevices],
   )
   const [view, setView] = useState<'list' | 'grid'>(() => loadDevicesPrefs().view)
@@ -2143,7 +2188,7 @@ export default function Devices() {
             onClick={() => setIntakeId(namelessDevices[0]!.id)}
             className="rounded-lg bg-accent-soft px-3 py-1.5 text-sm font-medium text-accent transition-colors hover:bg-accent-soft/70"
           >
-            {t('devices.onboarding.bannerAction')}
+            {t('devices.onboarding.action')}
           </button>
         </div>
       )}
@@ -2310,6 +2355,7 @@ export default function Devices() {
                   onCopyIp={copyIp}
                   onNavigateRouter={navigateRouter}
                   onEdit={() => setEditingId(d.id)}
+                  onIdentify={isNameless(d) ? () => setIntakeId(d.id) : undefined}
                 />
               ))}
             </AnimatePresence>
@@ -2328,6 +2374,7 @@ export default function Devices() {
                 onToggle={() => setExpandedId((prev) => (prev === d.id ? null : d.id))}
                 onNavigateRouter={navigateRouter}
                 onEdit={() => setEditingId(d.id)}
+                onIdentify={isNameless(d) ? () => setIntakeId(d.id) : undefined}
               />
             ))}
           </AnimatePresence>

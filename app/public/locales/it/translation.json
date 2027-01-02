@@ -99,6 +99,7 @@
     "ssid": "SSID",
     "privateMac": "MAC privato",
     "privateMacYes": "Sì",
+    "previousMac": "MAC precedente",
     "port": "Porta",
     "wgPeerCaption": "Peer WireGuard · wg0",
     "reason": {
@@ -333,7 +334,9 @@
         "description": "{{mac}} si è collegato a {{router}}",
         "descriptionWhere": "{{mac}} · {{ip}} si è collegato a {{where}}",
         "descriptionNamed": "{{name}} ({{mac}}) · {{ip}} si è collegato a {{where}}",
-        "descriptionNamedNoIp": "{{name}} ({{mac}}) si è collegato a {{where}}"
+        "descriptionNamedNoIp": "{{name}} ({{mac}}) si è collegato a {{where}}",
+        "descriptionRotated": "Probabilmente {{previousName}} con un nuovo MAC: {{mac}} · {{ip}} si è collegato a {{where}}",
+        "descriptionRotatedNoIp": "Probabilmente {{previousName}} con un nuovo MAC: {{mac}} si è collegato a {{where}}"
       },
       "new-client": {
         "title": "Nuovo client: {{name}}",
@@ -880,7 +883,38 @@
       "errorName": "Inserisci un nome per identificarlo (o lascia il dispositivo anonimo).",
       "banner_other": "{{count}} dispositivi connessi non identificati",
       "banner_one": "{{count}} dispositivo connesso non identificato",
-      "bannerAction": "Identifica"
+      "action": "Identifica",
+      "evidence": {
+        "privateMac": "MAC privato",
+        "loadError": "Impossibile caricare gli indizi.",
+        "earlierTitle": "Probabile MAC precedente",
+        "earlierProbably": "Probabilmente lo stesso dispositivo di {{mac}}, visto dal {{date}}",
+        "earlierProbablyNamed": "Probabilmente {{name}} ({{mac}}), visto dal {{date}}",
+        "earlierPossibly": "Forse lo stesso dispositivo di",
+        "earlierSeenSince": "visto dal {{date}}",
+        "earlierLinked": "Collegato a {{mac}}",
+        "earlierAmbiguous_one": "Almeno {{count}} MAC privato è uscito in quel momento. Impossibile stabilire quale",
+        "earlierAmbiguous_other": "Almeno {{count}} MAC privati sono usciti in quel momento. Impossibile stabilire quale",
+        "apUnknown": "AP sconosciuto",
+        "presenceTitle": "Presenza (7 giorni)",
+        "presenceWired": "Nessuno storico delle presenze per i dispositivi cablati.",
+        "presenceInsufficient": "Storico delle presenze ancora insufficiente.",
+        "portable": "Portatile ({{count}} AP)",
+        "stationary": "Fisso",
+        "leavesPremises": "Esce dalla sede",
+        "staysOnPremises": "Resta in sede",
+        "awayTitle": "Assenze",
+        "awaySince": "dalle {{time}}",
+        "awaySinceDate": "{{date}}, dalle {{time}}",
+        "awayShowMore": "Mostra altri {{count}}",
+        "awayShowLess": "Mostra meno",
+        "overlapTitle": "Assente negli stessi momenti di",
+        "overlapCount": "{{matched}}/{{counted}} assenze",
+        "overlapNone": "Nessun dispositivo con nome condivide queste assenze.",
+        "overlapCrowded": "Troppi dispositivi escono negli stessi momenti per fare un confronto.",
+        "overlapInsufficient": "Assenze ancora insufficienti per un confronto.",
+        "overlapSkipped": "Confronto non riuscito: troppa attività."
+      }
     },
     "pin": {
       "pin": "Fissa filtri",

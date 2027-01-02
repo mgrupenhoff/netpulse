@@ -432,6 +432,8 @@ export interface Device {
   apBssid?: string
   apId?: string
   apName?: string
+  /** MAC con bit de administración local (privada/aleatoria de móviles, etc.). */
+  randomMac?: boolean
   /** Datos LLDP cuando el vecino se anuncia (switch gestionado identificado). */
   lldp?: LldpInfo | null
   /**
