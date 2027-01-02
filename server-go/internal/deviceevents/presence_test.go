@@ -2,11 +2,15 @@ package deviceevents
 
 import (
 	"database/sql"
+	"math"
 	"testing"
 	"time"
 
 	"github.com/gnacho/netpulse/agent/macaddr"
 )
+
+// testNowMs: un "ahora" posterior a cualquier evento de los tests.
+const testNowMs int64 = math.MaxInt64
 
 // openTestDB crea SQLite en memoria con el schema mínimo de eventos.
 func openTestDB(t *testing.T) *sql.DB {
@@ -49,10 +53,11 @@ func TestIntervalsCutsOnAPChange(t *testing.T) {
 	base := time.Now().Add(-time.Hour).UnixMilli()
 	mac := macaddr.MustParse("AA:BB:CC:DD:EE:0A")
 	insertRoamAP(t, db, base, mac, "unifi", "connected", "74:AC:B9:00:00:01")
+	insertDev(t, db, base+1000, mac, "unifi", StateOnline) // confirma el tramo
 	t2 := base + 10*60*1000
 	insertRoamAP(t, db, t2, mac, "unifi", "connected", "74:AC:B9:00:00:02")
 
-	ivs, err := Intervals(db, mac, 0)
+	ivs, err := Intervals(db, mac, 0, testNowMs)
 	if err != nil {
 		t.Fatalf("Intervals: %v", err)
 	}
@@ -73,8 +78,9 @@ func TestIntervalsSameAPKeepsTheSpan(t *testing.T) {
 	base := time.Now().Add(-time.Hour).UnixMilli()
 	mac := macaddr.MustParse("AA:BB:CC:DD:EE:0B")
 	insertRoamAP(t, db, base, mac, "unifi", "connected", "74:AC:B9:00:00:01")
+	insertDev(t, db, base+1000, mac, "unifi", StateOnline) // confirma el tramo
 	insertRoamAP(t, db, base+5*60*1000, mac, "unifi", "connected", "74:AC:B9:00:00:01")
-	ivs, err := Intervals(db, mac, 0)
+	ivs, err := Intervals(db, mac, 0, testNowMs)
 	if err != nil {
 		t.Fatalf("Intervals: %v", err)
 	}
@@ -98,7 +104,7 @@ func TestIntervalsOnlineOffline(t *testing.T) {
 	end := base + 30*60*1000
 	insertDev(t, db, end, mac, "rt1", StateOffline)
 
-	ivs, err := Intervals(db, mac, 0)
+	ivs, err := Intervals(db, mac, 0, testNowMs)
 	if err != nil {
 		t.Fatalf("Intervals: %v", err)
 	}
@@ -117,7 +123,7 @@ func TestIntervalsOpenEndsNil(t *testing.T) {
 	db := openTestDB(t)
 	mac := macaddr.MustParse("AA:BB:CC:DD:EE:02")
 	insertDev(t, db, 1000, mac, "rt1", StateOnline)
-	ivs, err := Intervals(db, mac, 0)
+	ivs, err := Intervals(db, mac, 0, testNowMs)
 	if err != nil {
 		t.Fatalf("Intervals: %v", err)
 	}
@@ -134,7 +140,7 @@ func TestIntervalsRoamSplitsInterval(t *testing.T) {
 	// El cliente salta a rt2: CONNECTED en rt2 cierra el tramo y abre otro.
 	insertRoam(t, db, base+10*60*1000, mac, "rt2", "connected")
 
-	ivs, err := Intervals(db, mac, 0)
+	ivs, err := Intervals(db, mac, 0, testNowMs)
 	if err != nil {
 		t.Fatalf("Intervals: %v", err)
 	}
@@ -157,7 +163,7 @@ func TestIntervalsSameRouterOnlineIsNoop(t *testing.T) {
 	mac := macaddr.MustParse("AA:BB:CC:DD:EE:04")
 	insertDev(t, db, 1000, mac, "rt1", StateOnline)
 	insertDev(t, db, 2000, mac, "rt1", StateOnline) // reconexión rápida: no-op
-	ivs, err := Intervals(db, mac, 0)
+	ivs, err := Intervals(db, mac, 0, testNowMs)
 	if err != nil {
 		t.Fatalf("Intervals: %v", err)
 	}
@@ -215,7 +221,7 @@ func TestIntervalsCarriesOpenSpanFromBeforeWindow(t *testing.T) {
 	// Se conectó hace 3 días y siguió online; la ventana es de 1 día.
 	insertDev(t, db, now.Add(-72*time.Hour).UnixMilli(), mac, "gw", StateOnline)
 	since := now.Add(-24 * time.Hour).UnixMilli()
-	got, err := Intervals(db, mac, since)
+	got, err := Intervals(db, mac, since, now.UnixMilli())
 	if err != nil {
 		t.Fatalf("intervals: %v", err)
 	}
@@ -225,14 +231,178 @@ func TestIntervalsCarriesOpenSpanFromBeforeWindow(t *testing.T) {
 	// Y un offline dentro de la ventana lo cierra.
 	off := now.Add(-2 * time.Hour).UnixMilli()
 	insertDev(t, db, off, mac, "gw", StateOffline)
-	got, _ = Intervals(db, mac, since)
+	got, _ = Intervals(db, mac, since, testNowMs)
 	if len(got) != 1 || got[0].EndMs == nil || *got[0].EndMs != off {
 		t.Fatalf("tramos tras offline %+v, want cerrado en %d", got, off)
 	}
 	// Si el último estado previo era offline, no se arrastra nada.
 	mac2 := macaddr.MustParse("AA:BB:CC:00:00:02")
 	insertDev(t, db, now.Add(-72*time.Hour).UnixMilli(), mac2, "gw", StateOffline)
-	if got, _ := Intervals(db, mac2, since); len(got) != 0 {
+	if got, _ := Intervals(db, mac2, since, testNowMs); len(got) != 0 {
 		t.Fatalf("tramos %+v, want vacío (venía offline)", got)
+	}
+}
+
+// TestIntervalsTimeline verifica el ciclo de vida de los tramos provisionales
+// (abiertos por un CONNECTED del feed de roaming con el cliente offline para
+// el poller) y confirmados, incluyendo sus límites con ConnectGraceMs y los
+// saltos de AP.
+func TestIntervalsTimeline(t *testing.T) {
+	const (
+		t0        = int64(1_000_000)
+		secMs     = int64(1000)
+		minMs     = 60 * secMs
+		hourMs    = 60 * minMs
+		grace     = ConnectGraceMs
+		farFuture = 24 * hourMs // posterior a cualquier plazo del test
+		stillOpen = int64(-1)   // EndMs == nil
+	)
+	type ev struct {
+		at     int64 // offset en ms desde t0
+		router string
+		kind   string // StateOnline | StateOffline | eventConnected
+	}
+	type span struct {
+		router     string
+		start, end int64 // offsets desde t0; end == stillOpen ⇒ EndMs == nil
+	}
+	cases := []struct {
+		name   string
+		events []ev
+		now    int64 // offset explícito desde t0
+		want   []span
+	}{
+		{
+			name: "tramo provisional sin online termina al vencer el plazo",
+			events: []ev{
+				{0, "rt1", StateOffline},
+				{hourMs, "rt2", eventConnected},
+			},
+			now:  farFuture,
+			want: []span{{"rt2", hourMs, hourMs + grace}},
+		},
+		{
+			name: "online dentro del plazo confirma el tramo provisional",
+			events: []ev{
+				{0, "rt1", eventConnected},
+				{90 * secMs, "rt1", StateOnline},
+			},
+			now:  farFuture,
+			want: []span{{"rt1", 0, stillOpen}},
+		},
+		{
+			name: "online justo en el plazo aún confirma el tramo provisional",
+			events: []ev{
+				{0, "rt1", eventConnected},
+				{grace, "rt1", StateOnline},
+			},
+			now:  farFuture,
+			want: []span{{"rt1", 0, stillOpen}},
+		},
+		{
+			name: "online pasado el plazo abre su propio tramo confirmado",
+			events: []ev{
+				{0, "rt1", eventConnected},
+				{grace + minMs, "rt1", StateOnline},
+			},
+			now: farFuture,
+			want: []span{
+				{"rt1", 0, grace},
+				{"rt1", grace + minMs, stillOpen},
+			},
+		},
+		{
+			name: "tramo provisional dentro del plazo respecto a nowMs sigue abierto",
+			events: []ev{
+				{0, "rt1", eventConnected},
+			},
+			now:  minMs,
+			want: []span{{"rt1", 0, stillOpen}},
+		},
+		{
+			name: "CONNECTED sin router no parte el tramo confirmado",
+			events: []ev{
+				{0, "rt1", StateOnline},
+				{minMs, "", eventConnected},
+			},
+			now:  farFuture,
+			want: []span{{"rt1", 0, stillOpen}},
+		},
+		{
+			name: "tramo provisional que salta a otro AP estrena plazo y se confirma allí",
+			events: []ev{
+				{0, "rt1", eventConnected},
+				{grace - minMs, "rt2", eventConnected},
+				{grace + minMs, "rt2", StateOnline},
+			},
+			now: farFuture,
+			want: []span{
+				{"rt1", 0, grace - minMs},
+				{"rt2", grace - minMs, stillOpen},
+			},
+		},
+		{
+			name: "online en otro AP parte el tramo confirmado",
+			events: []ev{
+				{0, "rt1", StateOnline},
+				{10 * minMs, "rt2", StateOnline},
+			},
+			now: farFuture,
+			want: []span{
+				{"rt1", 0, 10 * minMs},
+				{"rt2", 10 * minMs, stillOpen},
+			},
+		},
+	}
+
+	mac := macaddr.MustParse("AA:BB:CC:DD:EE:05")
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			db := openTestDB(t)
+			for _, e := range tc.events {
+				if e.kind == eventConnected {
+					insertRoam(t, db, t0+e.at, mac, e.router, eventConnected)
+				} else {
+					insertDev(t, db, t0+e.at, mac, e.router, e.kind)
+				}
+			}
+			got, err := Intervals(db, mac, 0, t0+tc.now)
+			if err != nil {
+				t.Fatalf("Intervals: %v", err)
+			}
+			if len(got) != len(tc.want) {
+				t.Fatalf("tramos = %+v, esperaba %d (%+v)", got, len(tc.want), tc.want)
+			}
+			for i, w := range tc.want {
+				g := got[i]
+				if g.RouterID != w.router || g.StartMs != t0+w.start {
+					t.Fatalf("tramo[%d] = %+v, esperaba router=%q start=%d", i, g, w.router, t0+w.start)
+				}
+				if w.end == stillOpen {
+					if g.EndMs != nil {
+						t.Fatalf("tramo[%d] = %+v, esperaba abierto (EndMs nil)", i, g)
+					}
+				} else if g.EndMs == nil || *g.EndMs != t0+w.end {
+					t.Fatalf("tramo[%d] = %+v, esperaba end=%d", i, g, t0+w.end)
+				}
+			}
+		})
+	}
+}
+
+// Un tramo abierto por el online del poller no sabe el AP: lo aprende del
+// primer connected que lo trae, sin partirse (#2570).
+func TestIntervalsLearnsAPFromConnected(t *testing.T) {
+	db := openTestDB(t)
+	base := time.Now().Add(-time.Hour).UnixMilli()
+	mac := macaddr.MustParse("AA:BB:CC:DD:EE:0C")
+	insertDev(t, db, base, mac, "unifi", StateOnline)
+	insertRoamAP(t, db, base+1000, mac, "unifi", "connected", "74:AC:B9:00:00:01")
+	ivs, err := Intervals(db, mac, 0, testNowMs)
+	if err != nil {
+		t.Fatalf("Intervals: %v", err)
+	}
+	if len(ivs) != 1 || ivs[0].Ap != "74:AC:B9:00:00:01" || ivs[0].StartMs != base || ivs[0].EndMs != nil {
+		t.Fatalf("tramos = %+v, quiero uno abierto con el AP aprendido", ivs)
 	}
 }
